@@ -70,7 +70,8 @@ GENRE_OPTS = [
     "Documentary",
     "Historical",
     "Political/Law",
-    "Sports"
+    "Sports",
+    "Law"
 ]
 
 TYPE_OPTS = [
