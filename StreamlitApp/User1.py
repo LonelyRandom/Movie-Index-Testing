@@ -1,0 +1,3200 @@
+import streamlit as st
+from streamlit_gsheets import GSheetsConnection
+from datetime import datetime, date
+import time
+import re
+from Upload_Image import upload_to_database, delete_cloudinary_image, rename_cloudinary_image
+import pandas as pd
+from Value_Handling import values_handling, initial_load
+from dateutil.relativedelta import relativedelta
+from streamlit_scroll_to_top import scroll_to_here
+import gspread
+from google.oauth2.service_account import Credentials
+import streamlit.components.v1 as components
+import string
+
+# ACTRESS OPTS
+REVIEW_OPTS = [
+    'Not Watched',
+    'Watched'
+]
+
+JOB_OPTS = [
+    "Actress",
+    "Model",
+    "Ex-Member",
+    "Idol",
+    "Singer"
+]
+
+COUNTRY_OPTS = [
+    "Indonesia",
+    "South Korea",
+    "Japan",
+    "China",
+    "Taiwan",
+    "Hong Kong"
+    "Thailand",
+    "Western"
+]
+
+# MOVIE OPTS
+INFO_OPTS_S = [
+    "Want to Watch",
+    "On Going",
+    "Drop",
+    "Complete"
+]
+
+INFO_OPTS_M = [
+    "Want to Watch",
+    "Dissapointing",
+    "Drop",
+    "Complete"
+]
+
+GENRE_OPTS = [
+    "Action",
+    "Comedy",
+    "Drama",
+    "Fantasy",
+    "Romance",
+    "Slice of Life",
+    "Thriller",
+    "Horror",
+    "Live Action",
+    "Youth",
+    "Mystery",
+    "Sci-Fi",
+    "Death Game",
+    "Documentary",
+    "Historical",
+    "Political/Law",
+    "Sports"
+]
+
+TYPE_OPTS = [
+    "Movie",
+    "Series",
+    "TV Show"
+]
+
+@st.cache_resource
+def get_gsheet_client():
+    scope = [
+        "https://www.googleapis.com/auth/spreadsheets",
+        "https://www.googleapis.com/auth/drive"
+    ]
+
+    creds = Credentials.from_service_account_info(
+        st.secrets["connections"]["gsheets"],
+        scopes=scope
+    )
+
+    return gspread.authorize(creds)
+
+
+@st.cache_resource()
+def film_worksheet():
+    client = get_gsheet_client()
+
+    spreadsheet = client.open(
+        st.secrets["indicators"]["SPREAD_TITLE"]
+    )
+
+    worksheet = spreadsheet.worksheet(
+        st.secrets["indicators"]["USER_1_CODE"]
+    )
+
+    return worksheet
+
+@st.cache_resource()
+def actress_worksheet():
+    client = get_gsheet_client()
+
+    spreadsheet = client.open(
+        st.secrets["indicators"]["SPREAD_TITLE"]
+    )
+
+    worksheet = spreadsheet.worksheet(
+        st.secrets["indicators"]["USER_1_LIST"]
+    )
+
+    return worksheet
+
+def parse_jobs_with_group(job_text):
+    """
+    Return:
+    - jobs: list job tanpa [group]
+    - groups: dict {job: group_name}
+    """
+    jobs = []
+    groups = {}
+
+    if not job_text or pd.isna(job_text):
+        return jobs, groups
+
+    parts = [p.strip() for p in job_text.split(",") if p.strip()]
+
+    for part in parts:
+        match = re.match(r"(.*?)\s*\[(.*?)\]", part)
+        if match:
+            job = match.group(1).strip()
+            group = match.group(2).strip()
+            jobs.append(job)
+            groups[job] = group
+        else:
+            jobs.append(part)
+
+    return jobs, groups
+
+def format_job_with_groups(jobs, groups):
+    result = []
+
+    for job in jobs:
+        if job in groups and groups[job]:
+            result.append(f"{job} [{groups[job]}]")
+        else:
+            result.append(job)
+
+    return ", ".join(result)
+
+
+def load_data_actress(conn):
+    try:
+        df = conn.read(worksheet="NList", usecols=list(range(13)))
+        df = values_handling(df,'actress')
+        # df = initial_load(df,'actress')
+        return df
+    except Exception as e:
+        return pd.DataFrame()
+
+def load_data_film(conn):
+    try:
+        df = conn.read(worksheet="NFilm", usecols=list(range(14)))
+        return df
+    except Exception as e:
+        return pd.DataFrame()
+    
+
+def init_dataframe_actress(conn):
+    """Inisialisasi DataFrame di session state"""
+    if "actress_df" not in st.session_state:
+        df = load_data_actress(conn)
+        if df.empty:
+            df = pd.DataFrame(columns=[
+                'Review', 'Picture', 'Name (Alphabet)', 'Name (Native)',
+                'Birthdate', 'Age', 'Nationality', 'Height (cm)', 'Job',
+                'Favourite', 'AsianWiki', 'MDL', 'Gallery'
+            ])
+        
+        st.session_state.actress_df = df
+        return df
+    else:
+        return st.session_state.actress_df
+
+def init_dataframe_film(conn):
+    """Inisialisasi DataFrame di session state"""
+    if "film_df" not in st.session_state:
+        df = load_data_film(conn)
+        if df.empty:
+            df = pd.DataFrame(columns=[
+                'Status', 'Info', 'Picture', 'Title', 'Current Episode',
+                'Episode', 'Genre', 'Rating', 'Playlist', 'Actress Name', 
+                'Note', 'Upload Type', 'Synopsis'
+            ])
+        
+        st.session_state.film_df = df
+        return df
+    else:
+        return st.session_state.film_df    
+def reset_page():
+    """Reset halaman ke 1"""
+    st.session_state.film_page = 1
+
+def reset_page_actress():
+    """Reset halaman ke 1"""
+    st.session_state.actress_page = 1
+
+
+# --- FUNGSI ALTERNATIF: Grid Layout tanpa Pagination ---
+def display_film_grid(df, actress_df, device):
+    """
+    Menampilkan semua card sekaligus dalam grid
+    """
+
+    if 'img_size' not in st.session_state:
+        st.session_state.img_size = 'Device 1'
+
+    PLAYLIST_OPTS = ['All'] + sorted(
+        df.loc[df['Playlist'] != 'All', 'Playlist']
+        .dropna()
+        .unique()
+        .tolist()
+    )
+
+    INFO_OPTS_MIX = ['All'] + sorted(
+        df.loc[df['Info'] != 'All', 'Info']
+        .dropna()
+        .unique()
+        .tolist()
+    )
+
+    if 'film_page' not in st.session_state:
+        st.session_state.film_page = 1
+
+    # Filter data
+    filtered_df = df.copy()
+    filtered_actress_df = actress_df.copy()
+    if st.session_state.get('search_reset', False):
+        st.session_state.search_reset = False
+        st.session_state.search_bar = ''
+        st.session_state.search_text = ''
+    if st.session_state.get('set_search', False):
+        st.session_state.set_search = False
+        st.session_state.search_bar = st.session_state.search_text
+        st.session_state.search_text = ''
+    with st.container(horizontal=True, vertical_alignment='bottom'):
+        search_name = st.text_input("🔍 Search (Title):", placeholder="Enter Movie or Series...", key='search_bar', on_change=reset_page)
+        if st.button('Clear', on_click=reset_page):
+            st.session_state.search_reset = True
+            st.rerun()
+    playlist_filter = st.selectbox("Playlist:", options=PLAYLIST_OPTS, on_change=reset_page)
+    info_filter = st.selectbox("Info:", options=INFO_OPTS_MIX, on_change=reset_page)
+
+    if device == 'Device 1':
+        device_width = 115
+        device_height = 163
+    else:
+        device_width = 106
+        device_height = 150
+
+
+    if search_name:
+        mask = (filtered_df['Title'].str.contains(search_name, case=False, na=False) |
+                filtered_df['Actress Name'].str.contains(search_name, case=False, na=False))
+        filtered_df = filtered_df[mask]
+
+    if playlist_filter != 'All':
+        filtered_df = filtered_df[filtered_df['Playlist'] == playlist_filter]  
+
+    if info_filter != 'All':
+        filtered_df = filtered_df[filtered_df['Info'] == info_filter]
+
+    total_pages = max(1, (len(filtered_df) + 30 - 1) // 30)  
+
+    def set_page(p):
+        st.session_state.film_page = p
+    
+    if st.session_state.scroll_to_here:
+        scroll_to_here(0,key='here')  # Scroll to the top of the page
+        st.session_state.scroll_to_here = False
+    st.markdown('---')
+    if not filtered_df.empty:
+        st.markdown(
+            f"<div style='text-align:center; font-weight:600;padding-bottom:15px'>Page {st.session_state.film_page}</div>",
+            unsafe_allow_html=True
+        )
+
+        if total_pages <= 6:
+            with st.container(key='page_button', horizontal=True, horizontal_alignment='center'):
+                for i in range(1, total_pages + 1):
+                    if st.button(
+                        str(i),
+                        key=f'page_top_{i}',
+                        disabled=(i == st.session_state.film_page),
+                        on_click=set_page,
+                        args=(i,)
+                    ):
+                        st.session_state.scroll_to_here = True
+                        st.rerun()
+        else:
+            with st.container(key='page_button_top', horizontal=True, horizontal_alignment='center'):
+                if st.button('⬅️',key='previous_top', disabled=(st.session_state.film_page == 1), on_click=set_page, args=(st.session_state.film_page-1,)):
+                    st.session_state.scroll_to_here = True
+                
+                start_page = max(1, st.session_state.film_page - 1)  
+                end_page = min(total_pages, st.session_state.film_page + 2)  
+                
+                pages_to_show = range(start_page, end_page + 1)
+                
+                if len(pages_to_show) < 4:
+                    if start_page == 1:
+                        pages_to_show = range(1, min(5, total_pages + 1))
+                    else:
+                        pages_to_show = range(max(1, total_pages - 3), total_pages + 1)
+                
+                for i in pages_to_show:
+                    if st.button(
+                        str(i),
+                        key=f'page_top_{i}',
+                        disabled=(i == st.session_state.film_page),
+                        on_click=set_page,
+                        args=(i,)
+                    ):
+                        st.session_state.scroll_to_here = True
+                        st.rerun()
+                
+                if st.button('➡️',key='next_top', disabled=(st.session_state.film_page == total_pages), on_click=set_page, args=(st.session_state.film_page+1,)):
+                    st.session_state.scroll_to_here = True
+                    st.rerun()
+            with st.container(horizontal=True):
+                if st.button('⏮️ First Page', key='first_top', disabled=(st.session_state.film_page == 1), on_click=set_page, args=(1,), width='stretch'):
+                    st.session_state.scroll_to_here = True
+                    st.rerun()
+                if st.button('Last Page ⏭️', key='last_top', disabled=(st.session_state.film_page == total_pages), on_click=set_page, args=(total_pages,), width='stretch'):
+                    st.session_state.scroll_to_here = True
+                    st.rerun()
+
+                
+        
+        page = st.session_state.film_page
+        
+        start_idx = (page - 1) * 30 
+        end_idx = min(start_idx + 30, len(filtered_df)) 
+        st.markdown("---")
+        st.caption(f"Showing {start_idx+1}-{end_idx} from {len(filtered_df)} films")
+        rows_to_display = filtered_df.iloc[start_idx:end_idx] 
+
+        st.markdown(
+            """
+            <style>
+            button[data-testid="stBaseButton-tertiary"] p {
+                font-size: 13px !important;
+            }
+            </style>
+            """,
+            unsafe_allow_html=True
+        )
+        with st.container(horizontal=True, horizontal_alignment='center'):
+            for i in range(0, len(rows_to_display)): # len = 8 // i = [0,8]
+                if i < len(rows_to_display):
+                    film = rows_to_display.iloc[i]
+                    real_index = rows_to_display.index[i]
+
+                    if film['Status'] == 'Recommended':
+                        title_background_color = 'yellow'
+                    else:
+                        title_background_color = 'gray'
+
+                    
+                    with st.container(width=device_width):
+                        # Tambahkan wrapper dengan fixed height
+                        st.markdown(f"""
+                            <div style="
+                                height: {device_height}px;  /* Atur tinggi tetap */
+                                width: 100%;
+                                overflow: hidden;
+                                display: flex;
+                                justify-content: center;
+                                align-items: center;
+                                margin-bottom: 10px;
+                                border-radius: 5px;
+                                border: 1px solid #374151; 
+                            ">
+                                <img src="{film['Picture']}" 
+                                    style="
+                                        width: 100%;
+                                        height: 100%;
+                                        object-fit: cover;
+                                        object-position: center;
+                                    ">
+                            </div>
+                        """, unsafe_allow_html=True)
+
+                        title = film['Title']
+                        if len(title) > 30:
+                            title = title[:30] + "..."
+                        if st.button(f':{title_background_color}-background[{title}]', key=f'film_detail_btn_{real_index}', width='stretch', type='tertiary'):
+                            st.session_state.viewing_film_index = real_index
+                            st.rerun()
+                            
+        st.markdown('---')
+        if total_pages <= 6:
+            with st.container(key='page_button_bottom', horizontal=True, horizontal_alignment='center'):
+                for i in range(1, total_pages + 1):
+                    if st.button(
+                        str(i),
+                        key=f'page_bottom_{i}',
+                        disabled=(i == st.session_state.film_page),
+                        on_click=set_page,
+                        args=(i,)
+                    ):
+                        st.session_state.scroll_to_here = True
+                        st.rerun()
+        else:
+            with st.container(key='page_button_bottom', horizontal=True, horizontal_alignment='center'):
+                if st.button('⬅️',key='previous_bottom', disabled=(st.session_state.film_page == 1), on_click=set_page, args=(st.session_state.film_page-1,)):
+                    st.session_state.scroll_to_here = True
+                    st.rerun()
+
+                
+                start_page = max(1, st.session_state.film_page - 1)  
+                end_page = min(total_pages, st.session_state.film_page + 2)  
+                
+                pages_to_show = range(start_page, end_page + 1)
+                
+                if len(pages_to_show) < 4:
+                    if start_page == 1:
+                        pages_to_show = range(1, min(5, total_pages + 1))
+                    else:
+                        pages_to_show = range(max(1, total_pages - 3), total_pages + 1)
+                
+                for i in pages_to_show:
+                    if st.button(
+                        str(i),
+                        key=f'page_bottom_{i}',
+                        disabled=(i == st.session_state.film_page),
+                        on_click=set_page,
+                        args=(i,)
+                    ):
+                        st.session_state.scroll_to_here = True
+                        st.rerun()
+                
+                if st.button('➡️',key='next_bottom', disabled=(st.session_state.film_page == total_pages), on_click=set_page, args=(st.session_state.film_page+1,)):
+                    st.session_state.scroll_to_here = True   
+                    st.rerun()
+            with st.container(horizontal=True):
+                if st.button('⏮️ First Page', key='first_bottom', disabled=(st.session_state.film_page == 1), on_click=set_page, args=(1,), width='stretch'):
+                    st.session_state.scroll_to_here = True
+                    st.rerun()
+                if st.button('Last Page ⏭️', key='last_bottom', disabled=(st.session_state.film_page == total_pages), on_click=set_page, args=(total_pages,), width='stretch'):
+                    st.session_state.scroll_to_here = True
+                    st.rerun()
+
+    else:
+        st.info('No film match the filter')
+
+
+def complex_home(conn):
+
+    if 'log_out_btn' not in st.session_state:
+        st.session_state.log_out_btn = False
+
+    st.markdown("<h1 style='text-align: center; margin-bottom: 30px;'>Home Page</h1>", unsafe_allow_html=True)
+    df_actress = init_dataframe_actress(conn)
+    df_film = init_dataframe_film(conn)
+
+    left, right = st.columns(2)
+    with left:
+        with st.container(key='ActressList'):
+            st.header('🌟 Actress List')
+            with st.container(horizontal=True):
+                with st.container(key='Actress Info 1', horizontal=False):
+                    st.metric('Actress Count' , len(df_actress))
+                    st.metric('Watched',len(df_actress[df_actress['Review'] == 'Watched']))
+                with st.container(key='Actress Info 2', horizontal=False):
+                    st.metric('Not Watched', len(df_actress[df_actress['Review'] == 'Not Watched']))
+                    st.metric('Favourite', len(df_actress[df_actress['Favourite'] == 1]))
+            if st.button('Go To Actress →'):
+                return 'actress'
+    with right:
+        with st.container(key='FilmList'):
+            st.header('🎬 Film List')
+            with st.container(horizontal=True):
+                with st.container(key='Film Info 1', horizontal=False):
+                    st.metric('Film Count', len(df_film))
+                    st.metric('Watched', len(df_film[df_film['Status'] == 'Watched']))
+                with st.container(key='Film Info 2', horizontal=False):
+                    st.metric('Not Watched', len(df_film[df_film['Status'] == 'Not Watched']))
+                    st.metric('Recommended', len(df_film[df_film['Status'] == 'Recommended']))
+            if st.button('Go To Film →'):
+                return 'film'
+    
+    if st.session_state.log_out_btn == False:
+        if st.button('🔐 Logout', width='stretch', type='primary'):
+            st.session_state.log_out_btn = True
+            st.rerun()
+    else:
+        st.warning('Are you sure want to logout?')
+        with st.container(horizontal=True):
+            if st.button('Yes', width='stretch'):
+                st.session_state.log_out_btn = False
+                st.logout()
+                return 'login'
+            if st.button('No', width='stretch'):
+                st.session_state.log_out_btn = False
+                st.rerun()
+    
+    # CSS custom untuk container tertentu
+    st.markdown("""
+    <style>
+    /* Container dengan key ActressList */
+    .st-key-ActressList {
+        background-color: #EC4899;
+        padding: 30px 20px 50px 20px;
+        border-radius: 10px;
+    }
+
+    .st-key-MainContainer {
+        background-color: #e6e7f2; /* Pink soft */
+        padding: 30px 20px 50px 20px;
+        border-radius: 10px;
+    }
+                
+    /* Container dengan key FilmList */
+    .st-key-FilmList {
+        background-color: #22D3EE; /* Pink soft */
+        padding: 30px 20px 50px 20px;
+        border-radius: 10px;
+    }
+    </style>
+    """, unsafe_allow_html=True)
+
+
+def complex_film(conn, device):
+    # Inisialisasi variabel kontrol
+    if "editing_film_index" not in st.session_state:
+        st.session_state.editing_film_index = None
+    if "viewing_film_index" not in st.session_state:
+        st.session_state.viewing_film_index = None
+    if 'scroll_to_top' not in st.session_state:
+        st.session_state.scroll_to_top = False
+    if 'scroll_to_here' not in st.session_state:
+        st.session_state.scroll_to_here = False
+    if 'delete_film' not in st.session_state:
+        st.session_state.delete_film = False
+    if 'edit_eps' not in st.session_state:
+        st.session_state.edit_eps = False
+
+    if st.session_state.scroll_to_top:
+        scroll_to_here(0,key='top')  # Scroll to the top of the page
+        st.session_state.scroll_to_top = False
+    if 'film_df' not in st.session_state:
+        st.session_state.film_df = init_dataframe_film(conn)
+    
+    df = st.session_state.film_df
+
+    if 'actress_df' not in st.session_state:
+        st.session_state.actress_df = init_dataframe_actress(conn)
+
+    actress_df = st.session_state.actress_df
+
+    PLAYLIST_OPTS = ['All'] + sorted(
+        df.loc[df['Playlist'] != 'All', 'Playlist']
+        .dropna()
+        .unique()
+        .tolist()
+    )
+
+    ACTRESS_OPTS = ['No One'] + sorted(
+        actress_df.loc[actress_df['Name (Alphabet)'] != 'No One', 'Name (Alphabet)']
+        .dropna()
+        .unique()
+        .tolist()
+    )
+
+    @st.dialog("🎬 Film Details", width='small')
+    def show_film_details():
+        index = st.session_state.viewing_film_index
+
+        if index is None or index >= len(df):
+            st.warning("No film selected")
+            st.stop()
+        
+        if st.session_state.editing_film_index == index:
+            show_edit_film(index)
+        else:
+            show_view_film(index)
+
+    def show_view_film(index):
+        film = df.iloc[index]
+
+        with st.container(key='poster_code', horizontal_alignment='center'):
+            st.markdown(f"<h2 style='text-align: center;'>{film['Title']}</h2>", unsafe_allow_html=True)
+            st.image(film['Picture'], width=200)
+        
+            film_trailer = 'https://www.youtube.com/results?search_query=' + '+'.join(film['Title'].lower().split(' ')) + '+trailer'
+            st.link_button('Trailer', film_trailer, type='primary', width=200)
+        with st.expander('Synopsis'):
+            if pd.notna(film['Synopsis']):
+                text_synopsis = film['Synopsis']
+            else:
+                text_synopsis = '⚠️ Synopsis not found!'
+            st.write(text_synopsis)
+        filtered_actress_df = actress_df.copy()
+
+        actress_list = film['Actress Name'].split(', ')
+        matching_actresses = filtered_actress_df[filtered_actress_df['Name (Alphabet)'].isin(actress_list)]
+        if len(matching_actresses)>2:
+            is_center = 'center'
+        else:
+            is_center = 'left'
+        
+        st.markdown('### Actress')
+        st.markdown(
+            """
+            <style>
+            button[data-testid="stBaseButton-tertiary"] p {
+                font-size: 14px !important;
+                color: #d6cfc7 !important;
+            }
+            """,
+            unsafe_allow_html=True
+        )
+        with st.container(horizontal=True, horizontal_alignment=is_center):
+            for idx in matching_actresses.index:
+                actress_name = matching_actresses['Name (Alphabet)'][idx]
+                container_key = f"{actress_name}_{index}"
+                with st.container(width=80, key=container_key):
+                    # Display image as circle using HTML
+                    st.markdown(f"""
+                        <div style="
+                            width: 70px;
+                            height: 70px;
+                            border-radius: 50%;
+                            overflow: hidden;
+                            display: flex;
+                            justify-content: center;
+                            align-items: center;
+                            margin: 0 auto 8px auto;
+                            background: white;
+                            border: 1px solid #374151;
+                        ">
+                            <img src="{matching_actresses['Picture'][idx]}" 
+                                style="
+                                    width: 100%;
+                                    height: 100%;
+                                    object-fit: cover;
+                                ">
+                        </div>
+                    """, unsafe_allow_html=True)
+                    
+                    # Button
+                    if st.button(actress_name, width='stretch', type='tertiary', 
+                                key=f"{actress_name}_{idx}", on_click=reset_page):
+                        st.session_state.viewing_film_index = None
+                        st.session_state.editing_film_index = None
+                        st.session_state.search_text = actress_name
+                        st.session_state.set_search = True
+                        st.session_state.scroll_to_top = True
+                        st.rerun() 
+            if 'No One' in actress_list:
+                with st.container(width=80):
+                    st.markdown(f"""
+                        <div style="
+                            width: 70px;
+                            height: 70px;
+                            border-radius: 50%;
+                            overflow: hidden;
+                            display: flex;
+                            justify-content: center;
+                            align-items: center;
+                            margin: 0 auto 8px auto;
+                            background: white;
+                            border: 1px solid #374151;
+                        ">
+                            <img src="{st.secrets.indicators.PLACEHOLDER_IMG}" 
+                                style="
+                                    width: 100%;
+                                    height: 100%;
+                                    object-fit: cover;
+                                ">
+                        </div>
+                    """, unsafe_allow_html=True)
+                    
+                    # Button
+                    if st.button('No One', width='stretch', type='tertiary', 
+                                key=f"no_one", on_click=reset_page):
+                        st.session_state.viewing_film_index = None
+                        st.session_state.editing_film_index = None
+                        st.session_state.search_text = 'No One'
+                        st.session_state.set_search = True
+                        st.session_state.scroll_to_top = True
+                        st.rerun()
+        
+        info_text = film['Info']
+        status_text = film['Status']
+        type_text = film['Type']
+
+        if info_text == 'Complete':
+            info_icon = '🔵'
+            info_color = 'blue'
+        elif info_text == 'Want to Watch':
+            info_icon = '🟢'
+            info_color = 'green'
+        elif info_text == 'On Going':
+            info_icon = '🟡'
+            info_color = 'yellow'
+        elif info_text == 'Drop':
+            info_icon = '🔴'
+            info_color = 'red'
+        elif info_text == 'Dissapointing':
+            info_icon = '🟣'
+            info_color = 'violet'
+        else:
+            info_icon = '⚪'
+            info_color = 'grey'
+
+        if status_text == 'Not Watched':
+            status_icon = '🔴'
+            status_color = 'red'
+        elif status_text == 'Watched':
+            status_icon = '🟢'
+            status_color = 'green'
+        elif status_text == 'Recommended':
+            status_icon = '🟣'
+            status_color = 'violet'
+        else:
+            status_icon = '⚪'
+            status_color = 'grey'
+
+        if type_text == 'Movie':
+            type_icon = '🎬'
+        else:
+            type_icon = '🎞️'
+
+        with st.container(horizontal=True):
+            with st.container():
+                st.markdown('### Status')
+                st.badge(film['Status'], icon=status_icon, color=status_color)
+
+                st.markdown('### Type')
+                st.badge(film['Type'], icon=type_icon, color='orange')
+
+                st.markdown('### Genre')
+                st.write(film['Genre'])
+        
+            with st.container():
+                st.markdown('### Info')
+                st.badge(film['Info'], icon=info_icon, color=info_color)
+
+                st.markdown('### Episode')
+                if type_text == 'Movie':
+                    st.write('--')
+                else:
+                    st.write(f"{str(film['Current Episode'])}/{str(film['Episode'])}")
+                        
+                st.markdown('### Playlist')
+                st.info(film['Playlist']) 
+
+        st.markdown('## Ratings')
+        with st.container(key='star_rating'):
+            if film['Rating'] == '?':
+                st.write('🌑🌑🌑🌑🌑')
+            else:
+                if film['Rating']%1 == 0:
+                    st.write('🌕' * int(film["Rating"]) + '🌑' * (5-int(film['Rating'])))
+                else:
+                    st.write('🌕' * int(film["Rating"]) + '🌗' + '🌑' * (5-(int(film['Rating'])+1)))
+                    
+        
+
+        st.markdown('## Notes')
+        st.warning(film['Note'])
+
+        with st.container(key='view_film_edit_container_button', horizontal=True):
+            if st.button('✏️ Edit', width='stretch'):
+                st.session_state.editing_film_index = index
+                st.rerun()
+            if st.button('❌ Close', width='stretch'):
+                st.session_state.editing_film_index = None
+                st.session_state.viewing_film_index = None
+                st.rerun()
+
+    def show_edit_film(index):
+        film = df.iloc[index]
+
+        playlist_index = PLAYLIST_OPTS.index(film['Playlist']) if film['Playlist'] in PLAYLIST_OPTS else 0
+        info_s_index = INFO_OPTS_S.index(film['Info']) if film['Info'] in INFO_OPTS_S else 0
+        info_m_index = INFO_OPTS_M.index(film['Info']) if film['Info'] in INFO_OPTS_M else 0
+        type_index = TYPE_OPTS.index(film['Type']) if film['Type'] in TYPE_OPTS else 0
+
+        # tab_edit_film, tab_edit_actress_info = st.tabs(['Film Info', 'Actress Info'])
+        # with tab_edit_film:
+        
+        with st.container(horizontal_alignment='center'): 
+            st.markdown(f"### ✏️ Editing: {film['Title']}")
+            st.image(film['Picture'], width=250)
+            if film['Upload Type'] == 'Local':
+                type_idx = 0
+            else:
+                type_idx = 1
+            pic_up = st.radio('Picture Upload Type', ['Local', 'Internet'], index=type_idx, horizontal=True )
+
+            if pic_up == 'Local':
+                new_pic = st.file_uploader('Change Image', type=['png', 'jpg', 'jpeg', 'webp'], key=f'film_picture_{index}')#
+                if new_pic is not None:
+                    try:
+                        st.image(new_pic, width=250)
+                    except Exception as e:
+                        st.error(f'Error: {e}')
+            else:
+                new_pic = st.text_input('Image Link', placeholder='Enter your poster link...',key=f'film_picture_link_{index}')
+                if new_pic == '':
+                    new_pic = film['Picture']
+                else:
+                    try:
+                        st.image(new_pic, width=250)
+                    except Exception as e:
+                        st.error(f'Error: {e}')
+        
+        st.subheader("Basic Information")
+        # edited_name = st.text_input('Actress', placeholder='Enter actress name... (e.g. Miyashita Rena)', value=film['Actress Name'], key=f'film_name_{index}')
+
+        edited_title = st.text_area('Title', placeholder='Enter film title...', value=film['Title'], key=f'film_title_{index}')
+
+        if pd.notna(film['Synopsis']) and film['Synopsis'] != '⚠️ Synopsis not found!':
+            text_synopsis = film['Synopsis']
+        else:
+            text_synopsis = ''
+
+        edited_synopsis = st.text_area('Synopsis', placeholder='Enter film synopsis...', value=text_synopsis, key=f'film_synopsis_{index}')
+        
+        if edited_synopsis == '':
+            edited_synopsis = '⚠️ Synopsis not found!'
+        
+        selected_actress = st.multiselect(
+            'Actress', 
+            options = ACTRESS_OPTS, 
+            default = [
+                j.strip() for j in film['Actress Name'].split(',')
+                if j.strip() in ACTRESS_OPTS
+            ]
+        )
+
+        edited_actress = ", ".join(selected_actress)
+
+        selected_genre = st.multiselect(
+            'Genre', 
+            options = GENRE_OPTS, 
+            default = [
+                j.strip() for j in film['Genre'].split(',')
+                if j.strip() in GENRE_OPTS
+            ]
+        )
+
+        edited_genre = ", ".join(selected_genre)
+
+        edited_type = st.selectbox('Type', options=TYPE_OPTS, index=type_index)
+
+        if edited_type == 'Movie':
+            edited_eps = '?'
+            edited_info = st.selectbox('Info', options=INFO_OPTS_M, index=info_m_index)
+        else:
+            if film['Episode'] == '?':
+                eps = 1
+            else:
+                eps = int(film['Episode'])
+            edited_eps = st.number_input('Episode',min_value=1, value=eps)
+            edited_info = st.selectbox('Info', options=INFO_OPTS_S, index=info_s_index)
+
+        if edited_info == 'On Going':
+            if film['Current Episode'] == '?':
+                current_eps = 1
+            else:
+                current_eps = int(film['Current Episode'])
+
+            edited_current_eps = st.number_input('Current Episode', min_value=1, max_value=int(film['Episode']), value=current_eps)
+            edited_rating = '?'
+            edited_status = 'Watched'
+        elif edited_info == 'Complete':
+            edited_current_eps = edited_eps
+            if film['Rating'] == '?':
+                edited_rating = st.number_input('Rating', min_value=0.0, max_value=5.0, step=0.5, value=3.5)
+            else:
+                edited_rating = st.number_input('Rating', min_value=0.0, max_value=5.0, step=0.5, value=float(film['Rating']))
+
+            with st.container(key='star_rating'):
+                if film['Rating'] == '?':
+                    st.write('🌕🌕🌗🌑🌑')
+                else:
+                    if edited_rating%1.00 == 0:
+                        st.write('🌕' * int(edited_rating) + '🌑' * (5-int(edited_rating)))
+                    else:
+                        st.write('🌕' * int(edited_rating) + '🌗' + '🌑' * (5-(int(edited_rating)+1)))
+            edited_status = 'Watched'
+        elif edited_info == 'Drop':
+            edited_current_eps = '?'
+            edited_rating = 0
+            edited_status = 'Dissapointing'
+        else:
+            edited_current_eps = '?'
+            edited_rating = '?'
+            edited_status = 'Not Watched'
+    
+            
+        edited_playlist = st.selectbox('Playlist', options=PLAYLIST_OPTS, index=playlist_index, key=f'film_playlist_{index}')
+        
+        if st.checkbox('New Playlist'):
+            new_playlist = st.text_input('New Playlist', placeholder='Enter new playlist...', key=f'film_new_playlist_{index}')
+            if new_playlist != '' or new_playlist != None:
+                edited_playlist = new_playlist
+        
+        if film['Status'] == 'Recommended':
+            status_toggle = True
+        else:
+            status_toggle = False
+
+        if st.toggle('Recommended', value=status_toggle):
+            edited_status = 'Recommended'
+        
+        st.markdown('---')
+
+        if film['Note'] == '--':
+            notes = ''
+        else:
+            notes = film['Note']
+        edited_note = st.text_area('Note', placeholder='How do you think about the film/series...', value=notes)
+
+        if edited_note == '':
+            edited_note = '--'
+        
+        # with tab_edit_actress_info:
+        #     if selected_actress and edited_title != '' and edited_genre != '':
+        #         option = ['?', 'Main Lead', 'Second Lead', 'Support', 'Cameo']
+        #         roles_data = film['Roles Detail'].split('; ')
+        #         roles_actress = []
+        #         roles_role_name = []
+        #         roles_role_type = []
+        #         for role_data in roles_data:
+        #             roles_actress.append(role_data.split(', ')[0])
+        #             roles_role_name.append(role_data.split(', ')[1])
+        #             roles_role_type.append(role_data.split(', ')[2])
+        #         st.write(roles_actress)
+        #         st.write(roles_role_name)
+        #         st.write(roles_role_type)
+
+        #         filtered_actress = actress_df[actress_df['Name (Alphabet)'].isin(selected_actress)]
+        #         new_roles = []
+        #         for i in range(0,len(filtered_actress)):
+        #             with st.container():
+        #                 with st.container(horizontal=True):
+        #                     st.image(filtered_actress['Picture'].iloc[i], width=110)
+        #                     with st.container():
+        #                         st.write(filtered_actress['Name (Alphabet)'].iloc[i])
+        #                         if filtered_actress['Name (Alphabet)'].iloc[i] in roles_actress:
+        #                             idx = roles_actress.index(filtered_actress['Name (Alphabet)'].iloc[i])
+        #                             role_name = roles_role_name[idx]
+        #                             if role_name == '?':
+        #                                 role_name = ''
+        #                             role_type = option.index(roles_role_type[idx])
+        #                         else:
+        #                             role_name = ''
+        #                             role_type = 0
+                                
+        #                         actress_role_name = st.text_input('Role Name*', key=f'actress_role_name_{i}', value=role_name, placeholder='Input role name...')
+        #                         if actress_role_name == '':
+        #                             actress_role_name = '?'
+        #                 actress_role_type = st.selectbox('Role Type*', options=option, key=f'actress_role_type_{i}', index=role_type)
+        #                 st.markdown('---')
+                    
+        #             new_role = f'{filtered_actress["Name (Alphabet)"].iloc[i]}, {actress_role_name}, {actress_role_type}'
+        #             new_roles.append(new_role)
+                
+        #         new_roles = '; '.join(new_roles)
+        #     elif edited_title == '' or edited_genre == '':
+        #         st.warning('Fill mandatory field!')
+        #     elif not selected_actress:
+        #         st.info('No Actress Selected!')
+
+        with st.container(horizontal=True):
+            if st.button('❌ Cancel', width='stretch'):
+                st.session_state.editing_film_index = None
+                st.rerun()
+            if st.button("💾 Save", width='stretch', type="primary", key=f"save_{index}"):
+                join_code = edited_title
+                clean_code = re.sub(r'[^\w]', '', join_code)
+                clean_code = "N" + clean_code
+
+                old_filename = str(film['Picture']).split('/')[-1]
+                old_public_id = old_filename.split('.')[0]
+
+                # kalau cuma ganti foto
+                if (new_pic and new_pic != '') and (edited_title == film['Title']):
+                    if pd.notna(film['Picture']) and film['Picture'] and "placeholder" not in str(film['Picture']).lower():
+                        try:
+                            if "cloudinary" in film['Picture']:
+                                delete_cloudinary_image(old_public_id)
+                        except Exception as e:
+                            st.warning(f"Could not delete old image: {e}")
+                            st.stop()
+                    if pic_up == 'Local':
+                        final_picture_url = upload_to_database(new_pic, clean_code)
+                        if not final_picture_url:
+                            st.error("Failed to upload new image")
+                            st.stop()
+                    else:
+                        final_picture_url = new_pic
+
+                # kalau ganti foto dan code
+                elif (new_pic and new_pic != '')     and (film['Title'] != edited_title):
+                    if pd.notna(film['Picture']) and film['Picture'] and "placeholder" not in str(film['Picture']).lower():
+                        try:
+                            if "cloudinary" in film['Picture']:
+                                delete_cloudinary_image(old_public_id)  
+                        except Exception as e:
+                            st.warning(f"Could not delete old image: {e}")
+                            st.stop()
+                    if pic_up == 'Local':
+                        final_picture_url = upload_to_database(new_pic, clean_code)
+                        if not final_picture_url:
+                            st.error("Failed to upload new image")
+                            st.stop()
+                    else:
+                        final_picture_url = new_pic
+                # kalau cuma ganti code
+                elif not new_pic and (film['Title'] != edited_title):
+                    if pd.notna(film['Picture']) and film['Picture'] and "placeholder" not in str(film['Picture']).lower():
+                        try:
+                            if pic_up == 'Local' and "cloudinary" in film['Picture']:
+                                final_picture_url = rename_cloudinary_image(old_public_id, clean_code)
+                            else:
+                                final_picture_url = new_pic
+                        except Exception as e:
+                            st.warning(f'Could not rename old image: {e}')
+                            st.stop()
+                else:
+                    final_picture_url = film['Picture']
+
+                if film['Title'] != edited_title and edited_title in df['Title'].values:
+                    st.warning(f'⚠️ Title {edited_title} already exist in database!')
+                else:
+                    # Update data di DataFrame
+                    edited_row = [
+                        edited_status,
+                        edited_info,
+                        final_picture_url,
+                        edited_title,
+                        edited_type,
+                        edited_current_eps,
+                        edited_eps,
+                        edited_genre,
+                        edited_rating,
+                        edited_playlist,
+                        edited_actress,
+                        edited_note,
+                        pic_up,
+                        edited_synopsis
+                    ]
+
+
+                    df.loc[index] = edited_row
+
+                    st.session_state.film_df = values_handling(df,'film')  # Update session state
+                    st.toast("✅ Data edited successfully!")
+                    row = index + 2
+                    film_worksheet().update(f'A{row}:N{row}', [edited_row])
+                    time.sleep(1)
+
+                    st.session_state.editing_film_index = None
+                    st.rerun()
+                
+
+        if st.session_state.delete_film == False:
+            if st.button("🗑️ Delete Film", width='stretch', type="secondary", key=f"delete_{index}"):
+                st.session_state.delete_film = True
+                st.rerun()
+        else:
+            st.warning('Are you sure want to delete this film?')
+            with st.container(horizontal=True):
+                if st.button('Yes', width='stretch'):
+                    st.session_state.delete_film = False
+                    delete_film(index)
+                if st.button('No', width='stretch'):
+                    st.session_state.delete_film = False
+                    st.rerun()
+                
+    
+    def delete_film(index):
+        film = df.loc[index]
+        pic_filename = str(film['Picture']).split('/')[-1]
+        pic_id = pic_filename.split('.')[0]
+
+        if 'placeholder' not in pic_id and 'cloudinary' in film['Picture']:
+            delete_cloudinary_image(pic_id)
+
+        df.drop(index, inplace=True)
+        df.reset_index(drop=True, inplace=True)
+
+        
+        st.session_state.film_df = values_handling(df,'film') 
+        
+        film_worksheet().delete_row(int(index)+2)
+        st.session_state.editing_film_index = None
+        st.session_state.viewing_film_index = None
+        st.rerun()
+
+    @st.dialog("➕ Add New Film", width='small')
+    def add_new_film():
+        # tab1, tab2 =  st.tabs(tabs=['Add Information', 'Actress Role'])
+        # with tab1:
+
+        if st.session_state.get('film_reset', False):
+            st.session_state.film_reset = False
+            st.session_state.new_info_s = INFO_OPTS_S[0]
+            st.session_state.new_info_m = INFO_OPTS_M[0]
+            st.session_state.new_title = ''
+            st.session_state.new_actresses = ''
+            st.session_state.new_type = TYPE_OPTS[0]
+            st.session_state.new_current_eps = 1
+            st.session_state.new_episode = 1
+            st.session_state.new_genre = ''
+            st.session_state.new_rating = 3
+            st.session_state.new_playlist = ''
+            st.session_state.new_new_playlist = ''
+
+        if 'new_film_reset' not in st.session_state:
+            st.session_state.new_film_reset = 0
+        
+        reset_film = st.session_state.new_film_reset
+
+        pic_up = st.radio('Picture Upload Type',['Local', 'Internet'], horizontal=True)
+
+        if pic_up == 'Local':
+            new_picture = st.file_uploader('Image', type=['png', 'jpg', 'jpeg', 'webp'], key=f'new_film_picture_{reset_film}')
+        
+        else:
+            new_picture = st.text_input('Image Link', placeholder='Enter your poster link...')
+
+        if not new_picture is None and not new_picture == '':
+            with st.container(horizontal_alignment='center'):
+                st.image(new_picture, width=200)
+        else:
+            new_picture = st.secrets.indicators.PLACEHOLDER_IMG_POSTER
+
+        new_title = st.text_area('Title*', key='new_title', placeholder='Enter new film title...') 
+        new_synopsis = st.text_area('Synopsis', key='new_synopsis', placeholder='Enter new film synopsis...') 
+
+        selected_actress = st.multiselect('Actress*', key='new_actresses', options=ACTRESS_OPTS)
+
+        if selected_actress:
+            new_actress = ", ".join(selected_actress)
+        else:
+            new_actress = '?'
+
+        selected_genre = st.multiselect('Genre*', key='new_genre', options=GENRE_OPTS)
+        new_genre = ", ".join(selected_genre)
+
+        new_type = st.selectbox('Type', key='new_type', options=TYPE_OPTS)
+
+        if new_type == 'Movie':
+            new_episode = '?'
+            new_current_eps = '?'
+            new_info = st.selectbox('Info',key='new_info_m', options=INFO_OPTS_M)
+        else:
+            new_episode = st.number_input('Episode', key='new_episode', min_value=1)
+            new_info = st.selectbox('Info', key='new_info_s', options=INFO_OPTS_S)
+        
+
+        if new_info == 'On Going':  
+            new_current_eps = st.number_input('Current Episode', min_value=1, max_value=new_episode)
+            new_rating = '?'
+            new_status = 'Watched'
+        elif new_info == 'Complete':
+            new_current_eps = new_episode
+            new_rating = st.number_input('Rating', min_value = 0.0, max_value = 5.0, value=2.5, step=0.5, key='new_rating')
+            with st.container(key='star_rating'):
+                if new_rating%1.00 == 0:
+                    st.write('🌕' * int(new_rating) + '🌑' * (5-int(new_rating)))
+                else:
+                    st.write('🌕' * int(new_rating) + '🌗' + '🌑' * (5-(int(new_rating)+1)))
+            new_status = 'Watched'
+        elif new_info == 'Want to Watch':
+            new_status = 'Not Watched'
+            new_current_eps = '?'
+            new_rating = '?'
+        else:
+            new_current_eps = '?'
+            new_rating = '?'
+            new_status = 'Dissapointing'
+
+        if st.toggle('Recommended'):
+            new_status = 'Recommended'
+        new_playlist = st.selectbox('Playlist', key='new_playlist', options=PLAYLIST_OPTS)
+
+        if st.checkbox('New Playlist', key='add_new_playlist'):
+            new_new_playlist = st.text_input('New Playlist', placeholder='Enter new playlist...', key='add_film_new_playlist')
+            if new_new_playlist != '' or new_new_playlist != None:
+                new_playlist = new_new_playlist
+        
+        new_note = st.text_area('Note', placeholder='How do you think about the film/series...')
+
+        if new_note == '':
+            new_note = '--'
+        # with tab2:
+        #     if selected_actress and new_title != '' and new_genre != '':
+        #         filtered_actress = actress_df[actress_df['Name (Alphabet)'].isin(selected_actress)]
+        #         new_roles = []
+        #         actress_role_name_check = True
+        #         for i in range(0,len(filtered_actress)):
+        #             with st.container():
+        #                 with st.container(horizontal=True):
+        #                     st.image(filtered_actress['Picture'].iloc[i], width=110)
+        #                     with st.container():
+        #                         st.write(filtered_actress['Name (Alphabet)'].iloc[i])
+        #                         actress_role_name = st.text_input('Role Name*', key=f'actress_role_name_{i}')
+        #                         if actress_role_name == '':
+        #                             actress_role_name_check = False
+        #                         else:
+        #                             actress_role_name_check = True
+        #                 actress_role_type = st.selectbox('Role Type*', options=['Main Lead', 'Second Lead', 'Support', 'Cameo'], key=f'actress_role_type_{i}')
+        #                 st.markdown('---')
+                    
+        #             new_role = f'{filtered_actress["Name (Alphabet)"].iloc[i]}, {actress_role_name}, {actress_role_type}'
+        #             new_roles.append(new_role)
+                
+        #         new_roles = '; '.join(new_roles)
+        errors = None
+        with st.container(key='film_new_button', horizontal=True):
+            if st.button('💾 Add Film', width='stretch'):
+                if new_title and new_genre and new_actress:
+                    if new_picture and new_picture != '':
+                        join_name = new_title
+                        clean_name = re.sub(r'[^\w]', '', join_name)
+                        clean_name = "N" + clean_name
+                        if pic_up == 'Local':
+                            picture_url = upload_to_database(new_picture, clean_name)
+                        else:
+                            picture_url = new_picture
+                    else:
+                        picture_url = st.secrets.indicators.PLACEHOLDER_IMG_POSTER
+                    
+                    new_row = [
+                        new_status,
+                        new_info,
+                        picture_url,
+                        new_title,
+                        new_type,
+                        new_current_eps,
+                        str(new_episode),
+                        new_genre,
+                        new_rating,
+                        new_playlist,
+                        new_actress,
+                        new_note,
+                        pic_up,
+                        new_synopsis
+                    ]
+
+                    df = st.session_state.film_df
+
+                    if new_title in df['Title'].values:
+                        errors = f'⚠️ "{new_title}" already exist in database'
+                    else:
+                        new_row_df = pd.DataFrame([new_row], columns=df.columns)
+                        df = pd.concat([df,new_row_df], ignore_index=True)
+                        st.session_state.film_df = values_handling(df,'film')
+                        st.toast("✅ Data added successfully!")
+                        film_worksheet().append_row(new_row)
+                        time.sleep(1)
+                        st.rerun()
+                else:
+                    errors = 'Fill actress role name first! (*)'
+            if st.button('Close', type='primary', width='stretch'):
+                st.rerun()
+            
+        if errors:
+            st.warning(errors)
+            st.stop()
+            
+    with st.sidebar:
+        if st.button('⬅️ Back', width='stretch', on_click=reset_page):
+            return 'home'
+        
+        st.markdown('---')
+        new_act_error = False
+        
+        with st.expander('New Actress'):
+            if st.session_state.get('reset_actress', False):
+                st.session_state.reset_actress = False
+                st.session_state.side_actress_input = ''
+                st.session_state.side_actress_job = []
+
+            new_actress_input = st.text_input('New Actress Name*', placeholder='Format : Alphabet, Kanji', key='side_actress_input')
+            if new_actress_input:
+                try:
+                    new_actress_name, new_actress_native = new_actress_input.split(', ')
+                    st.write('Name: ', new_actress_name)
+                    st.write('Kanji: ', new_actress_native)
+                except Exception as e:
+                    st.error(f'Error : {e}')
+            new_nationality = st.selectbox('Nationality', options=COUNTRY_OPTS, key='side_actress_nationality')
+
+            new_job = st.multiselect(
+                "Job*", 
+                options=JOB_OPTS,
+                key=f"side_actress_job"
+            )
+            group_inputs = {}
+            idol_error = False
+            group_error = False
+
+            if "Idol" in new_job:
+                group_inputs["Idol"] = st.text_input(
+                    "Idol Group*",
+                    key=f"new_idol_group"
+                )
+                if st.checkbox('No Info', key='check_idol_group'):
+                    idol_error = False
+                    group_inputs['Idol'] = '?'
+                elif group_inputs['Idol'] == '':
+                    idol_error = True
+                else:
+                    idol_error = False
+
+            if "Ex-Member" in new_job:
+                group_inputs["Ex-Member"] = st.text_input(
+                    "Former Group*",
+                    key=f"new_ex_member_group"
+                )
+                if st.checkbox('No Info', key='check_ex_member_group'):
+                    group_error = False
+                    group_inputs['Ex-Member'] = '?'
+                if group_inputs['Ex-Member'] == '':
+                    group_error = True
+                else:
+                    group_error = False 
+
+            if idol_error or group_error or new_actress_input == '' or new_job == []:
+                new_act_error = True
+            else:
+                new_jobs = format_job_with_groups(new_job, group_inputs)
+                new_act_error = False
+            
+            if st.button('Add Actress', width='stretch'):
+                if new_actress_input and not new_act_error:
+                    # Create new row data
+                    new_row = [
+                        'Not Watched',
+                        st.secrets.indicators.PLACEHOLDER_IMG,
+                        new_actress_name,
+                        new_actress_native,
+                        '?',
+                        '?',
+                        new_nationality,
+                        '? cm',
+                        new_jobs,
+                        0,
+                        '--',
+                        '--'
+                    ]
+
+
+                    # Add to DataFrame
+                    df_actress = st.session_state.actress_df
+
+                    if new_row[3] in df_actress['Name (Native)'].values:
+                        st.warning(f"⚠️ Actress '{new_row[3]}' already exist in database!")
+                        st.stop()
+                    else:
+                        new_row_df = pd.DataFrame([new_row], columns=actress_df.columns)
+                        df_actress = pd.concat([df_actress, new_row_df], ignore_index=True)   
+                        df_actress = df_actress.sort_values('Name (Alphabet)', key=lambda col: col.str.lower(), ascending=True, ignore_index=True)
+                        # Update ke Google Sheets
+                        st.session_state.actress_df = values_handling(df_actress,'actress')  # Update session state
+                        actress_worksheet().append_row(new_row)
+                        st.session_state.reset_actress = True
+                        st.rerun()
+                else:
+                    st.warning('Fill mandatory fields (*)')
+                    st.rerun()
+        st.markdown('---')
+        show_recommend = st.toggle('Recommended', on_change=reset_page)
+        st.markdown('---')
+
+        if st.button('➕ Add New Film', width='stretch'):
+            add_new_film()
+        if st.session_state.log_out_btn == False:
+            if st.button('🔐 Logout', width='stretch'):
+                st.session_state.log_out_btn = True
+                st.rerun()
+        else:
+            st.warning('Are you sure want to logout?')
+            with st.container(horizontal=True):
+                if st.button('Yes', width='stretch'):
+                    st.session_state.log_out_btn = False
+                    st.logout()
+                    st.logout()
+                    return 'login'
+                if st.button('No', width='stretch'):
+                    st.session_state.log_out_btn = False
+                    st.rerun()
+        if st.button('⬆️ Back to top', width='stretch'):
+            st.session_state.scroll_to_here = True
+            st.rerun()
+    
+    # Main
+    st.space('small')
+    st.markdown("<h1 style='text-align: center; margin-bottom: 30px;'>Film List</h1>", unsafe_allow_html=True)
+    
+    if st.session_state.viewing_film_index is not None:
+        show_film_details()
+
+    filtered_df = df.copy()
+
+    if show_recommend:
+        filtered_df = filtered_df[filtered_df['Status'] == 'Recommended']
+    
+    filtered_df = filtered_df.sort_values(by='Title', ascending=True)
+    
+    display_film_grid(filtered_df, actress_df, device)
+    if st.button('⬆️ Back to top', width='stretch'):
+        st.session_state.scroll_to_top = True
+        st.rerun()
+    st.markdown("""
+    <style>
+    /* Responsive design */
+    @media (max-width: 768px) {
+        .actress-card {
+            height: 420px !important;
+        }
+    }
+    
+    /* Custom scrollbar untuk container */
+    .st-emotion-cache-1jicfl2 {
+        scrollbar-width: thin;
+        scrollbar-color: #888 #f1f1f1;
+    }
+    
+    /* Better button styling */
+    .stButton > button {
+        transition: all 0.3s ease;
+    }
+    
+    .stButton > button:hover {
+        transform: scale(1.05);
+    }
+    </style>
+    """, unsafe_allow_html=True)
+
+    st.markdown("""
+    <style>
+    .st-key-star_rating p {
+        font-size: 35px !important;        
+    }
+    /* ================= DESKTOP ================= */
+    @media (min-width: 768px) {
+        section[data-testid="stSidebar"] {
+            position: fixed !important;
+            top: 0 !important;
+            left: 0 !important;
+            height: 100% !important;
+            width: 300px !important;
+            transform: translateX(-100%);
+            transition: transform 0.3s ease-in-out;
+            z-index: 999999 !important;
+            box-shadow: 2px 0 20px rgba(0,0,0,0.2) !important;
+        }
+
+        section[data-testid="stSidebar"][aria-expanded="true"] {
+            transform: translateX(0) !important;
+        }
+
+        .main .block-container {
+            padding-left: 1rem !important;
+            padding-right: 1rem !important;
+            max-width: 100% !important;
+        }
+    }
+
+    /* ================= MOBILE ================= */
+    @media (max-width: 767px) {
+        section[data-testid="stSidebar"] {
+            position: fixed !important;
+            top: 0 !important;
+            left: 0 !important;
+            height: 100vh !important;
+            width: 100vw !important;
+            max-width: 100vw !important;
+            transform: translateX(-100%);
+            transition: transform 0.3s ease-in-out;
+            z-index: 999999 !important;
+        }
+
+        section[data-testid="stSidebar"][aria-expanded="true"] {
+            transform: translateX(0) !important;
+        }
+
+        .stSidebarCollapseButton button {
+            position: fixed !important;
+            top: 10px !important;
+            right: 10px !important;
+            z-index: 1000000 !important;
+            font-size: 24px !important;
+            padding: 14px !important;
+            background: rgba(0,0,0,0.1) !important;
+            border-radius: 50% !important;
+        }
+
+        .main .block-container {
+            padding: 1rem !important;
+        }
+    }
+
+    /* ================= OVERLAY ================= */
+    .sidebar-overlay {
+        display: none;
+        position: fixed;
+        inset: 0;
+        background: rgba(0,0,0,0.5);
+        z-index: 999998;
+        backdrop-filter: blur(2px);
+    }
+
+    /* Hide default arrow */
+    [data-testid="collapsedControl"] {
+        display: none !important;
+    }
+    </style>
+
+    <script>
+    document.addEventListener('DOMContentLoaded', function () {
+
+        const waitForSidebar = setInterval(() => {
+            const sidebar = document.querySelector('section[data-testid="stSidebar"]');
+            const closeBtn = sidebar?.querySelector('button[kind="header"]');
+
+            if (sidebar && closeBtn) {
+                clearInterval(waitForSidebar);
+
+                /* ===== AUTO CLOSE ON FIRST LOAD ===== */
+                if (sidebar.getAttribute('aria-expanded') === 'true') {
+                    closeBtn.click();
+                }
+
+                /* ===== CREATE OVERLAY ===== */
+                const overlay = document.createElement('div');
+                overlay.className = 'sidebar-overlay';
+                document.body.appendChild(overlay);
+
+                /* ===== OBSERVE SIDEBAR STATE ===== */
+                const observer = new MutationObserver(() => {
+                    const expanded = sidebar.getAttribute('aria-expanded') === 'true';
+                    overlay.style.display = expanded ? 'block' : 'none';
+                    document.body.style.overflow = expanded ? 'hidden' : 'auto';
+                });
+
+                observer.observe(sidebar, { attributes: true });
+
+                /* ===== CLICK OVERLAY TO CLOSE ===== */
+                overlay.addEventListener('click', () => closeBtn.click());
+
+                /* ===== ESC KEY TO CLOSE ===== */
+                document.addEventListener('keydown', (e) => {
+                    if (e.key === 'Escape' && overlay.style.display === 'block') {
+                        closeBtn.click();
+                    }
+                });
+            }
+        }, 100);
+    });
+    </script>
+    """, unsafe_allow_html=True)
+
+def complex_actress(conn, device):
+
+    if 'actress_initial' not in st.session_state:
+        st.session_state.actress_initial = False
+    if 'film_initial' not in st.session_state:
+        st.session_state.film_initial = False
+    if 'scroll_to_top' not in st.session_state:
+        st.session_state.scroll_to_top = False
+    if 'scroll_to_here' not in st.session_state:
+        st.session_state.scroll_to_here = False
+    if 'display_mode' not in st.session_state:
+        st.session_state.display_mode = 'List'
+    if 'detail_movie_index' not in st.session_state:
+        st.session_state.detail_movie_index = None
+    if 'actress_index' not in st.session_state:
+        st.session_state.actress_index = None
+    if 'delete_actress' not in st.session_state:
+        st.session_state.delete_actress = False
+
+    # Fungsi untuk refresh data dari Google Sheets
+    def refresh_data(conn):
+        """Refresh data dari Google Sheets ke session state"""
+        try:
+            init_dataframe_actress(conn)
+            init_dataframe_film(conn)
+        except Exception as e:
+            st.error(f"❌ Error refreshing data: {e}")
+            st.stop()
+
+    @st.dialog("🎬 Film Details", width='small')
+    def show_movie_details():
+        index = st.session_state.detail_movie_index
+        film = film_df.iloc[index]
+        filtered_actress_df = df.copy()
+
+        with st.container(key='poster_code', horizontal_alignment='center'):
+            st.markdown(f"<h2 style='text-align: center;'>{film['Title']}</h2>", unsafe_allow_html=True)
+            st.image(film['Picture'], width=200)
+        
+        st.markdown('### Actress')
+        actress_list = film['Actress Name'].split(', ')
+        matching_actresses = filtered_actress_df[filtered_actress_df['Name (Alphabet)'].isin(actress_list)]
+        for i in range(0,len(matching_actresses)):
+            with st.container(horizontal=True):
+                st.image(matching_actresses['Picture'].iloc[i], width=80)
+                with st.container():
+                    st.markdown(f"### {matching_actresses['Name (Alphabet)'].iloc[i]}")
+                    # st.markdown(f"### {matching_actresses['Name (Alphabet)'].iloc[i]}")
+        with st.container(horizontal=True):
+            with st.container():
+                st.markdown('### Status')
+                st.write(film['Status'])
+
+                st.markdown('### Info')
+                st.write(film['Info'])
+
+                st.markdown('### Type')
+                st.write(film['Type'])
+        
+            with st.container():
+                st.markdown('### Episode')
+                st.write(f"{str(film['Current Episode'])}/{str(film['Episode'])}")
+
+                st.markdown('### Genre')
+                st.write(film['Genre'])
+
+                st.markdown('### Playlist')
+                st.warning(film['Playlist']) 
+        st.markdown('## Playlist')
+        if film['Rating'] == '?':
+            st.write('Hello')
+        else:
+            st.write('Hello')
+
+        if st.button('❌ Close', width='stretch'):
+            st.session_state.film_detail = False
+            st.session_state.viewing_index = st.session_state.actress_index
+            st.rerun()
+
+    if st.session_state.scroll_to_top:
+        scroll_to_here(0,key='top')  # Scroll to the top of the page
+        st.session_state.scroll_to_top = False  # Reset the state after scrolling
+
+    # Inisialisasi DataFrame
+    if st.session_state.actress_initial == False:
+        df = init_dataframe_actress(conn)
+    else:
+        df = st.session_state.actress_df
+    
+    if st.session_state.film_initial == False:
+        film_df = init_dataframe_film(conn)
+    else:
+        film_df = st.session_state.film_df
+
+    # Inisialisasi variabel kontrol
+    if "editing_index" not in st.session_state:
+        st.session_state.editing_index = None
+    if "viewing_index" not in st.session_state:
+        st.session_state.viewing_index = None
+    if "adding_new" not in st.session_state:
+        st.session_state.adding_new = False
+    if "film_detail" not in st.session_state:
+        st.session_state.film_detail = False
+    if "check_clicked" not in st.session_state:
+        st.session_state.check_clicked = False
+    if "actress_image" not in st.session_state:
+        st.session_state.actress_image = 0
+
+    def reset_pic():
+        st.session_state.actress_image = 0
+    
+    def set_actress_image(pic, total):
+        if pic < total and pic >=0:
+            st.session_state.actress_image = pic
+
+    # Fungsi untuk menghitung usia berdasarkan birthdate
+    def calculate_age(birthdate_str):
+        try:
+            if not birthdate_str or pd.isna(birthdate_str):
+                return None
+                
+            # Handle format "30/09/1992"
+            if '/' in str(birthdate_str):
+                birth_date = datetime.strptime(str(birthdate_str), '%d/%m/%Y')
+            else:
+                birth_date = datetime.strptime(str(birthdate_str), '%B %d, %Y')
+            
+            today = datetime.now()
+            age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
+            return age
+        except:
+            return None
+        
+    @st.dialog("🎬 Actress Details", width="medium")
+    def show_actress_details():
+        index = st.session_state.viewing_index
+        
+        if index is None or index >= len(df):
+            st.warning("No actress selected")
+            return
+        
+        if st.session_state.editing_index == index:
+            show_edit_mode(index)
+        else:
+            show_view_mode(index)
+
+    def show_view_mode(index):
+        actress = df.iloc[index]
+        
+        # Layout utama dengan gambar dan info dasar
+        col1, col2 = st.columns([1, 2])
+        
+        with col1:
+            with st.container(horizontal_alignment='center'):
+                st.image(actress['Picture'] if pd.notna(actress['Picture']) else "", width=200)
+            
+            st.markdown(
+                f"""
+                <div style="text-align: center;">
+                    <h3>{actress['Name (Alphabet)']}</h3>
+                    <h2>{actress['Name (Native)'] if pd.notna(actress['Name (Native)']) else ''}</h1>
+                </div>
+                """,
+                unsafe_allow_html=True
+            )
+            
+            # Tombol Edit dan Close
+            no_link_btn_mdl = False
+            no_link_btn_asian = False
+            button_container = st.container(key='view_edit_close', horizontal=True)
+            with button_container:
+                with st.container():
+                    if st.button("✏️ Edit", width='stretch', key=f"edit_btn_{index}"):
+                        st.session_state.editing_index = index
+                        st.rerun()
+                    if actress['AsianWiki'] != '--':
+                        st.link_button("AsianWiki",actress['AsianWiki'], width='stretch', type='primary')
+                    else:
+                        no_link_btn_asian = st.button('AsianWiki', width='stretch', type='primary')
+                with st.container():
+                    if st.button("❌ Close", width='stretch', key=f"close_{index}"):
+                        st.session_state.viewing_index = None
+                        st.session_state.editing_index = None
+                        st.rerun()
+                    if actress['MDL'] != '--':
+                        st.link_button("MDL", actress['MDL'], width='stretch', type='primary')
+                    else:
+                        no_link_btn_mdl = st.button('MDL', width='stretch', type='primary')
+
+            if no_link_btn_asian:
+                st.warning('No link found! (AsianWiki)')
+            elif no_link_btn_mdl:
+                st.warning('No link found! (MDL)')
+
+        with col2:
+            # Info dasar dalam metrics
+            st.markdown("### Basic Information")
+            
+            info_col1, info_col2 = st.columns(2)
+            
+            with info_col1:
+                
+                # Age
+                age_text = actress['Age'] if pd.notna(actress['Age']) else ""
+                if not age_text and pd.notna(actress['Birthdate']):
+                    calculated_age = calculate_age(actress['Birthdate'])
+                    if calculated_age:
+                        age_text = f"{calculated_age}"
+                if age_text:
+                    if age_text == '?':
+                        age_text = '?'
+                    else:
+                        age_text = int(age_text)
+                    st.metric("Age", f"{age_text} years")
+                else:
+                    st.metric("Age", f"{0} years")
+            
+                # Birthdate
+                if actress['Birthdate'] != '?':
+                    birthdate_text = datetime.strptime(str(actress['Birthdate']), '%d/%m/%Y').date().strftime("%b, %d %Y")
+                else:
+                    birthdate_text = '?'
+
+                st.metric("Birthdate", str(birthdate_text))
+            
+            with info_col2:
+                # Height
+                height_text = actress['Height (cm)'] if pd.notna(actress['Height (cm)']) else "N/A"
+                st.metric("Height", height_text)
+                
+                # Size
+                nationality_text = actress['Nationality'] if pd.notna(actress['Nationality']) else "N/A"
+                st.metric("Nationality", nationality_text)
+
+                # job_text = actress['Job'] if pd.notna(actress['Job']) else "N/A"
+                # st.metric("Job", job_text)
+
+            # Review dengan badge warna
+            st.markdown("### Review")
+            review_text = actress['Review'] if pd.notna(actress['Review']) else "Active"
+
+            if str(review_text).lower() == "watched":
+                st.write(f"## 🟢 {review_text}")
+            elif str(review_text).lower() == "not watched":
+                st.write(f"## 🔴 {review_text}")
+            elif str(review_text).lower() == 'goat':
+                st.write(f"## 🟣 {review_text}")
+            else:
+                st.write(f"## ⚪ {review_text}")
+
+        st.markdown("---")
+        
+        # Measurement dan Physical Info
+        st.markdown("### Job Information")
+        job_text = actress['Job'] if pd.notna(actress['Job']) else "N/A"
+        job_text = job_text.split(',')
+        job_text = "\n".join(f"- {job.strip()}" for job in job_text)
+
+        st.warning(job_text)
+
+        st.markdown("---")
+
+        st.markdown("### Movies")
+        filtered_film = film_df[film_df['Actress Name'].str.contains(actress['Name (Alphabet)'])]
+
+        if not filtered_film.empty:
+            for i in range(0,len(filtered_film)):
+                with st.container(horizontal=True, key=f'film_title_{i}'):
+                    if st.button(f'📋', key=f'film_details_{i}', width='content'):
+                        st.session_state.viewing_index = None
+                        st.session_state.editing_index = None
+                        st.session_state.detail_movie_index = filtered_film.index[i]
+                        st.session_state.film_detail = True
+                        st.rerun()
+
+                    with st.container(width='stretch'):
+                        st.write(f'{filtered_film["Title"].iloc[i]}')
+                film_card_css = f"""
+                <style>
+                .st-key-film_title_{i} {{
+                    background-color: #1D546D;
+                    padding: 5px;
+                    border-radius: 5px;
+                    display: flex;
+                    align-items: center;
+                }}
+
+                .st-key-film_title_{i} p {{
+                    width: 100%;
+                    text-align: left;
+                }}
+
+                .st-key-film_details_{i} button {{
+                    background-color: #3F9AAE;
+                    color: white;
+                    border-radius: 6px;
+                }}
+                </style>
+                """
+                st.markdown(film_card_css, unsafe_allow_html=True)
+        else:
+            st.info('No Film')
+        
+        st.markdown("---")
+
+        st.markdown("### Gallery")
+        if st.checkbox('Show', on_change=reset_pic):
+            if actress['Gallery'] != 'No Pics' and actress['Gallery'] != '--':
+                if 'actress_image' not in st.session_state:  
+                    st.session_state.actress_image = 0
+                
+                pics = actress['Gallery'].split(', ')
+                count = len(pics)
+
+                st.markdown(
+                    """
+                    <style>
+                    div[data-testid="stVerticalBlock"] { padding-top: 0rem; padding-bottom: 0rem; }
+
+                    .img-fit {
+                        margin-top: -13px; 
+                        padding-top: 0; 
+                        display: flex;             /* gunakan flexbox */
+                        justify-content: center;   /* horizontal center */
+                        align-items: center;       /* vertical center jika container tinggi ditentukan */
+                        background-color: #ffffff;
+                        border-radius: 5px;
+                        margin-bottom: 15px;
+                    }
+
+                    .img-fit img {
+                        max-width: 100%;
+                        height: 400px;
+                        width: auto;
+                        object-fit: contain;
+                        display: none;  /* default hidden semua gambar */
+                    }
+
+                    .img-fit img.active {
+                        display: block; /* hanya gambar active yang terlihat */
+                    }
+                    </style>
+                    """,
+                    unsafe_allow_html=True
+                )
+
+                # HTML untuk semua gambar, preload semuanya
+                img_html = '<div class="img-fit">'
+                for i, pic in enumerate(pics):
+                    active_class = 'active' if i == st.session_state.actress_image else ''
+                    img_html += f'<img src="{pic}" class="{active_class}" id="img_{i}">'
+                img_html += '</div>'
+
+                st.markdown(img_html, unsafe_allow_html=True)
+
+
+                with st.container(horizontal=True):
+                    # Tombol navigasi
+                    st.button('⬅️ Previous', disabled=(st.session_state.actress_image == 0), args=(st.session_state.actress_image - 1, count), on_click=set_actress_image, width='stretch')
+                    st.button('➡️ Next', disabled=(st.session_state.actress_image == count-1), args=(st.session_state.actress_image + 1, count), on_click=set_actress_image, width='stretch')
+            else:
+                st.warning('No Picture Avaiable!')
+
+        if st.button("Close", width='stretch', key=f'cancel_{index}', type='primary'):
+            st.session_state.viewing_index = None
+            st.session_state.editing_index = None
+            st.rerun()
+
+    def show_edit_mode(index):
+        index = st.session_state.editing_index
+        actress = st.session_state.actress_df.iloc[index]
+        st.space('small')
+        st.markdown(f"#### ✏️ Editing: {actress['Name (Alphabet)']}")
+        
+        # Layout columns
+        col1, col2 = st.columns([1, 2])
+        
+        with col1:
+            # Display current image
+            with st.container(horizontal_alignment='center'):
+                if pd.notna(actress['Picture']) and actress['Picture']:
+                    st.image(actress['Picture'], width=200)
+                else:
+                    st.write("No picture available")
+            
+            
+            # Tombol aksi
+            if st.button("← Back to View", width='stretch', key=f"back_{index}"):
+                st.session_state.editing_index = None
+                st.rerun()
+            
+            if st.button("Close", width='stretch', key=f"close_{index}"):
+                st.session_state.viewing_index = None
+                st.session_state.editing_index = None
+                st.rerun()
+            if st.session_state.delete_actress == False:
+                if st.button("🗑️ Delete Actress", width='stretch', type="secondary", key=f"delete_{index}"):
+                    st.session_state.delete_actress = True
+                    st.rerun()
+            else:
+                st.warning('Are you sure want to delete this actress?')
+                with st.container(horizontal=True):
+                    if st.button('Yes', width='stretch'):
+                        st.session_state.delete_actress = False 
+                        delete_actress(index) 
+                    if st.button('No', width='stretch'):
+                        st.session_state.delete_actress = False
+                        st.rerun()
+
+            # Image uploader
+            new_pic = st.file_uploader("Change Image", type=['png', 'jpg', 'jpeg', 'webp'], key=f"uploader_{index}")
+        with col2:
+            # Basic Information
+            review_index = REVIEW_OPTS.index(actress['Review']) if actress['Review'] in REVIEW_OPTS else 0
+            country_index = COUNTRY_OPTS.index(actress['Nationality']) if actress['Nationality'] in COUNTRY_OPTS else 0
+
+            with st.container(horizontal_alignment='center'):
+                if new_pic is not None:
+                    st.markdown('### New Image')
+                    st.image(new_pic, width=200)
+
+            st.subheader("Basic Information")
+
+            if actress['AsianWiki'] == '--':
+                asianwiki = ''
+            else:
+                asianwiki = actress['AsianWiki']
+
+            if actress['MDL'] == '--':
+                mdl = ''
+            else:
+                mdl = actress['MDL']
+
+            edited_asianwiki = st.text_input(
+                "AsianWiki", 
+                value=asianwiki,
+                placeholder='Enter AsianWiki...',
+                key=f"asianwiki_{index}"
+            )
+
+            if edited_asianwiki == '':
+                edited_asianwiki = '--'
+
+            edited_mdl = st.text_input(
+                "MDL", 
+                value=mdl,
+                placeholder='Enter MDL...',
+                key=f"mdl_{index}"
+            )
+
+            if edited_mdl == '':
+                edited_mdl = '--'
+
+            edited_review = st.selectbox(
+                "Review", 
+                options=REVIEW_OPTS,
+                index=review_index,
+                key=f"review_{index}"
+            )
+            
+            edited_name = st.text_input(
+                "Name (Alphabet)*", 
+                value=actress['Name (Alphabet)'] if pd.notna(actress['Name (Alphabet)']) else "",
+                placeholder="Enter name in alphabet",
+                key=f"name_{index}"
+            )
+            
+            edited_native = st.text_input(
+                "Name (Native)*", 
+                value=actress['Name (Native)'] if pd.notna(actress['Name (Native)']) else "",
+                placeholder="Enter name in native",
+                key=f"native_{index}"
+            )
+
+            # Handle '?' Value
+            if actress['Birthdate'] == '?':
+                birth_date = date.today()
+            else:
+                birth_date = datetime.strptime(actress["Birthdate"], "%d/%m/%Y").date()
+
+            # Birthdate
+            edited_birthdate = st.date_input(
+                "Birthdate",
+                value=birth_date,
+                key=f"birthdate_{index}",
+                min_value=date(1950,1,1)
+            )
+            if st.checkbox('No Info', value=(actress['Birthdate'] == '?'), key=f'check_birthdate_{index}'):
+                edited_birthdate = '?'
+                
+
+            if edited_birthdate != '?':
+                age = relativedelta(date.today(), edited_birthdate).years
+                edited_birthdate = edited_birthdate.strftime('%d/%m/%Y')
+            else:
+                age = '?'
+
+            with st.container(horizontal=True):
+                if edited_birthdate != '?':
+                    st.write('DOB : ', datetime.strptime(str(edited_birthdate), '%d/%m/%Y').date().strftime("%b, %d %Y"))
+                else:
+                    st.write('DOB : ?')
+                st.write('Age : ', str(age))
+
+            height = actress['Height (cm)'].replace(' cm','')
+
+            if height == '?':
+                height = 130
+            
+            edited_height = st.number_input(
+                "Height (cm)",
+                value=int(height),
+                key=f"height_{index}",
+                min_value=130
+            )
+
+            if st.checkbox('No Info', value=(actress['Height (cm)'] == '?'), key='Height Check'):
+                edited_height = '?'
+            else:
+                edited_height = str(edited_height) + ' cm'
+
+        edited_nationality = st.selectbox('Country', options=COUNTRY_OPTS, index=country_index)
+
+
+        st.markdown("---")
+        default_jobs, job_groups = parse_jobs_with_group(actress['Job'])
+
+        st.subheader("Other Information")
+        if st.toggle('Favourite',value=(actress['Favourite'] == 1)):
+            edited_favourite = 1
+        else:
+            edited_favourite = 0
+            
+        # Job
+        edited_job = st.multiselect(
+            "Job*", 
+            options=JOB_OPTS,
+            default=[j for j in default_jobs if j in JOB_OPTS],
+            key=f"notes_{index}"
+        )
+
+        group_inputs = {}
+        job_error = False
+        idol_error = False
+        group_error = False
+
+        if "Idol" in edited_job:
+            group_inputs["Idol"] = st.text_input(
+                "Idol Group",
+                value=job_groups.get("Idol", ""),
+                key=f"idol_group_{index}"
+            )
+            if st.checkbox('No Info', key='check_idol_group', value=(group_inputs['Idol']=='?')):
+                idol_error = False
+                group_inputs['Idol'] = '?'
+            elif group_inputs['Idol'] == '':
+                idol_error = True
+            else:
+                idol_error = False
+
+        if "Ex-Member" in edited_job:
+            group_inputs["Ex-Member"] = st.text_input(
+                "Former Group",
+                value=job_groups.get("Ex-Member", ""),
+                key=f"ex_member_group_{index}"
+            )
+
+            if st.checkbox('No Info', key='check_ex_member_group', value=(group_inputs['Ex-Member'] == '?')):
+                group_error = False
+                group_inputs['Ex-Member'] = '?'
+            if group_inputs['Ex-Member'] == '':
+                group_error = True
+            else:
+                group_error = False
+
+        if idol_error or group_error:
+            job_error = True
+        else:
+            edited_jobs = format_job_with_groups(edited_job, group_inputs)
+            job_error = False
+        
+        st.markdown("---")
+
+        st.markdown("### Gallery")
+        if st.session_state.get('image_reset', False):
+            st.session_state.image_reset = False
+            st.session_state.add_new_img = ''
+
+        error = ''
+        with st.container(horizontal=True, vertical_alignment='bottom'):
+            add_new_image = st.text_input('New Image', placeholder='Insert actress image link...', key='add_new_img')
+            if st.button('Add', width=80):
+                img_list = actress['Gallery']
+                img_new = ''
+
+                if add_new_image and add_new_image != '':
+                    if img_list == '--':
+                        img_new = add_new_image
+                    else:
+                        img_list = img_list.split(', ')
+                        img_list.append(add_new_image)
+                        st.write(img_list)
+                        img_new = ', '.join(img_list)
+                    st.session_state.actress_df.at[index, 'Gallery'] = img_new
+                    st.session_state.image_reset = True
+                    row = index + 2
+                    actress_worksheet().update(f'M{row}', img_new)
+                    st.toast('✅ Image added successfully!')
+                    time.sleep(.5)
+                    st.rerun()
+                else:
+                    error = 'Input url first!'
+        if error:
+            st.warning(error)
+
+        if st.checkbox('Show', on_change=reset_pic):
+            if actress['Gallery'] != 'No Pics' and actress['Gallery'] != '--':
+                if 'actress_image' not in st.session_state:  
+                    st.session_state.actress_image = 0
+                
+                pics = actress['Gallery'].split(', ')
+                count = len(pics)
+
+                st.markdown(
+                    """
+                    <style>
+                    div[data-testid="stVerticalBlock"] { padding-top: 0rem; padding-bottom: 0rem; }
+
+                    .img-fit {
+                        margin-top: -13px; 
+                        padding-top: 0; 
+                        display: flex;             /* gunakan flexbox */
+                        justify-content: center;   /* horizontal center */
+                        align-items: center;       /* vertical center jika container tinggi ditentukan */
+                        background-color: #ffffff;
+                        border-radius: 5px;
+                        margin-bottom: 15px;
+                    }
+
+                    .img-fit img {
+                        max-width: 100%;
+                        height: 400px;
+                        width: auto;
+                        object-fit: contain;
+                        display: none;  /* default hidden semua gambar */
+                    }
+
+                    .img-fit img.active {
+                        display: block; /* hanya gambar active yang terlihat */
+                    }
+                    </style>
+                    """,
+                    unsafe_allow_html=True
+                )
+
+                # HTML untuk semua gambar, preload semuanya
+                img_html = '<div class="img-fit">'
+                for i, pic in enumerate(pics):
+                    active_class = 'active' if i == st.session_state.actress_image else ''
+                    img_html += f'<img src="{pic}" class="{active_class}" id="img_{i}">'
+                img_html += '</div>'
+
+                st.markdown(img_html, unsafe_allow_html=True)
+
+
+                with st.container(horizontal=True):
+                    # Tombol navigasi
+                    st.button('⬅️ Previous', disabled=(st.session_state.actress_image == 0), args=(st.session_state.actress_image - 1, count), on_click=set_actress_image, width='stretch')
+                    st.button('➡️ Next', disabled=(st.session_state.actress_image == count-1), args=(st.session_state.actress_image + 1, count), on_click=set_actress_image, width='stretch')
+                if st.button('🗑️ Delete Image', width='stretch'):
+                    new_list = []
+                    pics = actress['Gallery'].split(', ')
+                    for i in range(count):
+                        if i != st.session_state.actress_image:
+                            new_list.append(pics[i])
+                    
+                    img_new = ', '.join(new_list)
+                    row = index+2
+                    if img_new:
+                        st.session_state.actress_df.at[index, 'Gallery'] = img_new
+                        actress_worksheet().update(f'M{row}', img_new)
+
+                    else:
+                        st.session_state.actress_df.at[index, 'Gallery'] = '--'
+                        actress_worksheet().update(f'M{row}', '--')
+                    st.toast('✅ Image deleted successfully!')
+                    time.sleep(.5)
+                    st.rerun()
+            else:
+                st.warning('No Picture Avaiable!')
+        # Save changes
+        if st.button("💾 Save Changes", width='stretch', type="primary", key=f"save_{index}"):
+            if edited_name and edited_native and edited_job and not job_error:
+                if edited_native in df['Name (Native)'].values and edited_native != actress['Name (Native)']:
+                    st.warning(f"⚠️ Actress '{edited_native}' already exist in database!")
+                    st.stop()
+                else:
+                    # Generate clean name untuk public_id
+                    join_name = edited_name
+                    clean_name = re.sub(r'[^\w]', '', join_name)
+                    clean_name = "N" + clean_name
+
+                    old_filename = str(actress['Picture']).split('/')[-1]
+                    old_public_id = old_filename.split('.')[0]
+                    final_picture_url = actress['Picture']
+
+                    # kalau cuma ganti foto
+                    if new_pic and (edited_name == actress['Name (Alphabet)']) and not job_error:
+                        if pd.notna(actress['Picture']) and actress['Picture'] and "placeholder" not in str(actress['Picture']).lower():
+                            try:
+                                delete_cloudinary_image(old_public_id)
+                            except Exception as e:
+                                st.warning(f"Could not delete old image: {e}")
+                                st.stop()
+                        
+                        final_picture_url = upload_to_database(new_pic, clean_name)
+                        if not final_picture_url:
+                            st.error("Failed to upload new image")
+                            st.stop()
+                            return
+                    # kalau ganti foto dan code
+                    elif new_pic and (edited_name != actress['Name (Alphabet)']) and not job_error:
+                        if pd.notna(actress['Picture']) and actress['Picture'] and "placeholder" not in str(actress['Picture']).lower():
+                            try:
+                                delete_cloudinary_image(old_public_id)
+                            except Exception as e:
+                                st.warning(f"Could not delete old image: {e}")
+                                st.stop()
+                        
+                        final_picture_url = upload_to_database(new_pic, clean_name)
+                        if not final_picture_url:
+                            st.error("Failed to upload new image")
+                            st.stop()
+                    # kalau cuma ganti code
+                    elif not new_pic and (edited_name != actress['Name (Alphabet)']) and not job_error:
+                        if pd.notna(actress['Picture']) and actress['Picture'] and "placeholder" not in str(actress['Picture']).lower():
+                            try:
+                                final_picture_url = rename_cloudinary_image(old_public_id, clean_name)
+                            except Exception as e:
+                                st.warning(f'Could not rename old image: {e}')
+                                st.stop()
+                    elif job_error:
+                        st.error('Fill mandatory fields! (*)')
+                        st.write(not job_error)
+                        st.stop()
+
+                    edited_row = [
+                        edited_review,
+                        final_picture_url,
+                        edited_name,
+                        edited_native,
+                        edited_birthdate,
+                        age,
+                        edited_nationality,
+                        edited_height,
+                        edited_jobs,
+                        edited_favourite,
+                        edited_asianwiki,
+                        edited_mdl,
+                        st.session_state.actress_df.at[index, 'Gallery']
+                    ]
+                    
+                    
+                    df.loc[index] = edited_row
+
+                    st.session_state.actress_df = values_handling(df,'actress')  # Update session state
+                    
+                    st.toast("✅ Data edited successfully!")
+                    time.sleep(1)
+
+                    row = index + 2
+                    actress_worksheet().update(f'A{row}:M{row}', [edited_row])
+                    st.session_state.editing_index = None
+                    st.rerun()
+            else:
+                st.error('Fill mandatory fields first! (*)')
+                st.stop()
+    
+    def delete_actress(index):
+        # Hapus data dari DataFrame
+        actress = df.loc[index]
+        pic_filename = str(actress['Picture']).split('/')[-1]
+        pic_id = pic_filename.split('.')[0]
+
+        if 'placeholder' not in pic_id:
+            delete_cloudinary_image(pic_id)
+
+        df.drop(index, inplace=True)
+        df.reset_index(drop=True, inplace=True)
+        
+
+        st.session_state.actress_df = values_handling(df,'actress')  # Update session state
+        st.toast("✅ Data deleted successfully!")
+        actress_worksheet().delete_row(int(index)+2)
+        time.sleep(1)
+        
+        st.session_state.editing_index = None
+        st.session_state.viewing_index = None
+        st.rerun()
+    
+    @st.dialog("➕ Add New Actress", width="large")
+    def add_new_actress():
+        st.space('small')
+        st.markdown("<h3 style='text-align: center; margin-bottom: 15px;'>➕ Add New Actress</h3>", unsafe_allow_html=True)
+
+        if st.session_state.get('reset_flag', False):
+            st.session_state.reset_flage = False
+            st.session_state.new_review = REVIEW_OPTS[0]
+            st.session_state.new_name = ''
+            st.session_state.new_native = ''
+            st.session_state.new_nationality = COUNTRY_OPTS[0]
+            st.session_state.new_birthdate = date.today()
+            st.session_state.new_height = 130
+            st.session_state.new_job = ''
+            st.session_state.new_idol_group = ''
+            st.session_state.new_ex_member_group = ''
+        
+        if 'new_pic_reset' not in st.session_state:
+            st.session_state.new_pic_reset = 0
+        
+        reset_pic = st.session_state.new_pic_reset        
+        
+        # Basic Information
+        new_picture = st.file_uploader("Image", type=['png', 'jpg', 'jpeg', 'webp'], key=f'new_picture_{reset_pic}')
+        if new_picture:
+            with st.container(horizontal_alignment='center'):
+                st.image(new_picture, width=200)    
+        st.subheader("Basic Information")
+        new_asianwiki = st.text_input("AsianWiki", placeholder='Enter AsianWiki....', key='new_asianwiki')
+        if not new_asianwiki:
+            new_asianwiki = '--'
+        
+        new_mdl = st.text_input("MDL", placeholder='Enter MDL....', key='new_mdl')
+        if not new_mdl:
+            new_mdl = '--'
+
+        new_review = st.selectbox("Review", options=REVIEW_OPTS, key='new_review')
+        
+        new_name = st.text_input("Name (Alphabet)*", placeholder="Enter name in alphabet", key='new_name')
+        new_native = st.text_input("Name (Native)*", placeholder="Enter name in native", key='new_native')
+        new_nationality = st.selectbox("Country", options=COUNTRY_OPTS, key='new_nationality')
+        new_birthdate = st.date_input("Birthdate", min_value=date(1950,1,1), key='new_birthdate')
+
+        if st.checkbox('No Info', key='New Birthdate', value=(new_birthdate is None)):
+            new_birthdate = '?'
+            new_age = '?'
+        elif new_birthdate != '' and new_birthdate != None:
+            new_age = relativedelta(date.today(), new_birthdate).years        
+            new_birthdate = new_birthdate.strftime('%d/%m/%Y')
+            st.write('Birthdate : ', datetime.strptime(str(new_birthdate), '%d/%m/%Y').date().strftime("%b %d, %Y"))
+        else:
+            new_birthdate = '?'
+            new_age = '?'
+
+        st.write('Age : ', str(new_age))
+
+        new_height = st.number_input("Height (cm)", min_value=130, key='new_height')
+        if st.checkbox('No Info', key='New Height'):
+            new_height = '? cm'
+        else:
+            new_height = str(new_height) + ' cm'
+
+        new_job = st.multiselect(
+            "Job*", 
+            options=JOB_OPTS,
+            key=f"new_job"
+        )
+        group_inputs = {}
+        job_error = False
+        idol_error = False
+        group_error = False
+
+        if "Idol" in new_job:
+            group_inputs["Idol"] = st.text_input(
+                "Idol Group",
+                key=f"new_idol_group"
+            )
+            if st.checkbox('No Info', key='check_idol_group'):
+                idol_error = False
+                group_inputs['Idol'] = '?'
+            elif group_inputs['Idol'] == '':
+                idol_error = True
+            else:
+                idol_error = False
+
+        if "Ex-Member" in new_job:
+            group_inputs["Ex-Member"] = st.text_input(
+                "Former Group",
+                key=f"new_ex_member_group"
+            )
+            if st.checkbox('No Info', key='check_ex_member_group'):
+                group_error = False
+                group_inputs['Ex-Member'] = '?'
+            if group_inputs['Ex-Member'] == '':
+                group_error = True
+            else:
+                group_error = False 
+
+        if idol_error or group_error:
+            job_error = True
+        else:
+            new_jobs = format_job_with_groups(new_job, group_inputs)
+            job_error = False
+
+        st.subheader("Other Information")
+        if st.toggle('Favourite'):
+            new_favourite = 1
+        else:
+            new_favourite = 0
+
+        st.space('small')
+
+        # Tombol submit
+        with st.container(horizontal=True):
+            submit_new = st.button("💾 Add Actress", width='stretch')
+            cancel_new = st.button("❌ Cancel", width='stretch')
+        
+        if submit_new:
+            if new_name and new_native and new_job and not job_error:
+                if new_picture:
+                    join_name = new_name
+                    clean_name = re.sub(r'[^\w]', '', join_name)
+                    clean_name = "N" + clean_name
+                    picture_url = upload_to_database(new_picture, clean_name)
+                else:
+                    picture_url = st.secrets.indicators.PLACEHOLDER_IMG
+
+                # Create new row data
+                new_row = [
+                    new_review,
+                    picture_url,
+                    new_name,
+                    new_native,
+                    new_birthdate,
+                    new_age,
+                    new_nationality,
+                    new_height,
+                    new_jobs,
+                    new_favourite,
+                    new_asianwiki,
+                    new_mdl,
+                    '--'
+                ]
+
+                # Add to DataFrame
+                df = st.session_state.actress_df
+
+
+                if new_native in df['Name (Native)'].values:
+                    st.warning(f"⚠️ Actress '{new_native}' already exist in database!")
+                    st.stop()
+                else:
+
+                    new_row_df = pd.DataFrame([new_row], columns=df.columns)
+                    df = pd.concat([df, new_row_df], ignore_index=True)       
+
+                    st.session_state.actress_df = values_handling(df,'actress')  # Update session state
+                    st.toast("✅ Data added successfully!")
+                    actress_worksheet().append_row(new_row)
+                    time.sleep(1)                    
+                    st.session_state.adding_new = False
+                    st.rerun()
+            else:
+                st.error('Fill mandatory fields first! (*)') # Error disini
+                st.stop()
+        
+        if cancel_new:
+            st.session_state.adding_new = False
+            st.rerun()
+
+    # Sidebar
+    with st.sidebar:
+        if st.button('⬅️ Back', width='stretch', on_click=reset_page_actress):
+            return 'home'
+        st.header(f'Actress Listed : {len(st.session_state.actress_df)}')
+        st.markdown("---")
+        st.header("⚙️ Display Settings")
+        st.session_state.display_mode = st.radio(
+            "View Mode",
+            ["Gallery", "List"],
+            key='display_mode_radio',
+            index=0 if st.session_state.display_mode == "Gallery" else 1,
+            on_change=reset_page_actress
+        )
+        st.markdown("---")
+        with st.container(key='review_filter'):
+            st.header("Review Filters")
+            show_actress_watched = st.checkbox("Watched", value=True, on_change=reset_page_actress)
+            show_actress_not_watched = st.checkbox("Not Watched", value=True, on_change=reset_page_actress)
+        with st.container(key='Favourite'):
+            st.header("Favourite Filters")
+            show_favourite = st.checkbox("Favourite",value=False, on_change=reset_page_actress)
+        
+        st.markdown("---")
+        st.subheader("Management")
+        if st.button("➕ Add New Actress", width='stretch', on_click=reset_page_actress):
+            st.session_state.adding_new = True
+            st.rerun()
+        
+        # Tombol refresh data
+        if st.button("🔄 Refresh Data", width='stretch'):
+            refresh_data(conn)
+        
+        if st.session_state.log_out_btn == False:
+            if st.button('🔐 Logout', width='stretch'):
+                st.session_state.log_out_btn = True
+                st.rerun()
+        else:
+            st.warning('Are you sure want to logout?')
+            with st.container(horizontal=True):
+                if st.button('Yes', width='stretch', on_click=reset_page_actress):
+                    st.session_state.log_out_btn = False
+                    st.logout()
+                    return 'login'
+                if st.button('No', width='stretch'):
+                    st.session_state.log_out_btn = False
+                    st.rerun()
+    if st.session_state.adding_new:
+        add_new_actress()
+
+    if st.session_state.viewing_index is not None:
+        show_actress_details()
+
+    if st.session_state.film_detail:
+        show_movie_details()
+    
+    COUNTRY_FILTER = ['All'] + sorted(
+        df.loc[df['Nationality'] != 'All', 'Nationality']
+        .dropna()
+        .unique()
+        .tolist()
+    )
+
+    if not df.empty and 'Picture' in df.columns:
+        if st.session_state.get('search_reset', False):
+            st.session_state.search_reset = False
+            st.session_state.search_bar = ''
+            st.session_state.check_country = 'All'
+        
+
+        search_container = st.container(horizontal=True, vertical_alignment='bottom')
+
+        with search_container:
+            search_query = st.text_input("🔍 Search actress by Name (Alphabet / Kanji):", 
+                            placeholder="Type name to search...", key='search_bar', on_change=reset_page_actress)
+            if st.button('Clear', on_click=reset_page_actress):
+                st.session_state.search_reset = True
+                st.rerun()
+            
+        country = st.selectbox('Country', options=COUNTRY_FILTER, key='check_country', on_change=reset_page_actress)
+        a_z_filter = st.selectbox('Filter by Name (A–Z)', options=['All'] + list(string.ascii_uppercase), on_change=reset_page_actress)
+
+        # Filter DataFrame berdasarkan status
+        filtered_df = df.copy()
+        filtered_df = filtered_df.sort_values(by='Name (Alphabet)', ascending=True)
+
+        # Buat kondisi filter
+        review_conditions = []
+        if show_actress_watched:
+            review_conditions.append(filtered_df['Review'].str.lower() == 'watched')
+        if show_actress_not_watched:
+            review_conditions.append(filtered_df['Review'].str.lower() == 'not watched')
+        
+        favourite_conditions = []
+        if show_favourite:
+            favourite_conditions.append(filtered_df['Favourite'] == 1.0)
+        else:
+            favourite_conditions.append(filtered_df['Favourite'] == 0.0)
+            favourite_conditions.append(filtered_df['Favourite'] == 1.0)
+
+
+        if review_conditions:
+            review_mask = review_conditions[0]
+            for cond in review_conditions[1:]:
+                review_mask |= cond
+        else:
+            review_mask = pd.Series(False, index=filtered_df.index)
+        
+        if favourite_conditions:
+            favourite_mask = favourite_conditions[0]
+            for cond in favourite_conditions[1:]:
+                favourite_mask |= cond
+        else:
+            favourite_mask = pd.Series(False, index=filtered_df.index)
+        
+        final_mask = review_mask & favourite_mask
+        filtered_df = filtered_df[final_mask]
+        if country != 'All':
+            filtered_df = filtered_df[filtered_df['Nationality'] == country] 
+
+        if a_z_filter != 'All':
+            filtered_df = filtered_df[filtered_df['Name (Alphabet)'].str.startswith(a_z_filter)] 
+
+        if search_query and not search_query.isspace() and not filtered_df.empty:
+            search_lower = search_query.lower().strip()
+            search_mask = (
+                filtered_df['Name (Alphabet)'].fillna('').str.lower().str.contains(search_lower, na=False) |
+                filtered_df['Name (Native)'].fillna('').str.contains(search_query.strip(), na=False)
+            )
+            filtered_df = filtered_df[search_mask]
+
+        total_actress_pages = max(1, (len(filtered_df) + 30 - 1) // 30)
+        if st.session_state.scroll_to_here:
+            scroll_to_here(0,key='here')  # Scroll to the top of the page
+            st.session_state.scroll_to_here = False
+        st.markdown('---')
+        if 'actress_page' not in st.session_state:
+            st.session_state.actress_page = 1
+
+        def set_page(p):
+            st.session_state.actress_page = p
+        st.markdown(
+            f"<div style='text-align:center; font-weight:600;padding-bottom:15px'>Page {st.session_state.actress_page}</div>",
+            unsafe_allow_html=True
+        )
+
+        if total_actress_pages <= 6:
+            with st.container(key='page_button', horizontal=True, horizontal_alignment='center'):
+                for i in range(1, total_actress_pages + 1):
+                    if st.button(
+                        str(i),
+                        key=f'page_top_{i}',
+                        disabled=(i == st.session_state.actress_page),
+                        on_click=set_page,
+                        args=(i,)
+                    ):
+                        st.session_state.scroll_to_here = True
+                        st.rerun()
+        else:
+            with st.container(key='page_button_top', horizontal=True, horizontal_alignment='center'):
+                if st.button('⬅️',key='previous_top', disabled=(st.session_state.actress_page == 1), on_click=set_page, args=(st.session_state.actress_page-1,)):
+                    st.session_state.scroll_to_here = True
+                    st.rerun()
+                
+                start_page = max(1, st.session_state.actress_page - 1)  
+                end_page = min(total_actress_pages, st.session_state.actress_page + 2)  
+                
+                pages_to_show = range(start_page, end_page + 1)
+                
+                if len(pages_to_show) < 4:
+                    if start_page == 1:
+                        pages_to_show = range(1, min(5, total_actress_pages + 1))
+                    else:
+                        pages_to_show = range(max(1, total_actress_pages - 3), total_actress_pages + 1)
+                
+                for i in pages_to_show:
+                    if st.button(
+                        str(i),
+                        key=f'page_top_{i}',
+                        disabled=(i == st.session_state.actress_page),
+                        on_click=set_page,
+                        args=(i,)
+                    ):
+                        st.session_state.scroll_to_here = True
+                        st.rerun()
+                
+                if st.button('➡️',key='next_top', disabled=(st.session_state.actress_page == total_actress_pages), on_click=set_page, args=(st.session_state.actress_page+1,)):
+                    st.session_state.scroll_to_here = True
+                    st.rerun()
+            with st.container(horizontal=True):
+                if st.button('⏮️ First Page', key='first_top', disabled=(st.session_state.actress_page == 1), on_click=set_page, args=(1,)):
+                    st.session_state.scroll_to_here = True
+                    st.rerun()
+                if st.button('Last Page ⏭️', key='last_top', disabled=(st.session_state.actress_page == total_actress_pages), on_click=set_page, args=(total_actress_pages,)):
+                    st.session_state.scroll_to_here = True
+                    st.rerun()
+                
+        
+        page = st.session_state.actress_page
+        
+        start_idx = (page - 1) * 30 # page = 2 / Start idx = 8
+        end_idx = min(start_idx + 30, len(filtered_df)) # end idx = 16
+        
+        st.caption(f"Showing {start_idx+1}-{end_idx} from {len(filtered_df)} films")
+        
+        rows_to_display = filtered_df.iloc[start_idx:end_idx] #[8,15]
+        if search_query and not search_query.isspace() and not filtered_df.empty:
+            st.info(f'Showing {len(filtered_df)} results')
+        elif search_query and not search_query.isspace() and filtered_df.empty:
+            st.warning("No actresses match the selected filters.")
+
+        if st.session_state.display_mode == "Gallery":
+            try:
+                if device == 'Device 1':
+                    img_width = 110
+                else:
+                    img_width = 101
+                with st.container(horizontal=True):
+                    for idx in rows_to_display.index:
+                        actress = df.iloc[idx]
+                        with st.container(width=img_width+5):
+                            st.markdown(f"""
+                                <div style="
+                                width: {img_width}px;
+                                height: {img_width}px;
+                                border-radius: 50%;
+                                overflow: hidden;
+                                display: flex;
+                                justify-content: center;
+                                align-items: center;
+                                margin: 0 auto 8px auto;
+                                background: white;
+                                border: 2px solid #374151;
+                            ">
+                                <img src="{actress['Picture']}" 
+                                    style="
+                                        width: 100%;
+                                        height: 100%;
+                                        object-fit: cover;
+                                    ">
+                            </div>
+                            """, unsafe_allow_html=True)
+                            if st.button(f":gray-background[{actress['Name (Alphabet)']}]", width='stretch', type='tertiary', key=f'{actress["Name (Alphabet)"]}_{idx}'):
+                                st.session_state.viewing_index = idx
+                                st.session_state.editing_index = None
+                                st.rerun()
+            except Exception as e:
+                st.error(f'Error Generate Image: {e}')
+                st.stop()
+        else:
+            with st.container(horizontal=True, horizontal_alignment='center'):
+                for i in range(0,len(rows_to_display)):
+                    index = rows_to_display.index[i]
+                    review_text = rows_to_display['Review'].iloc[i]
+                    name = rows_to_display["Name (Alphabet)"].iloc[i]
+
+                    if review_text == 'Not Watched':
+                        review_icon = '🔴'
+                        review_color = 'red'
+                    elif review_text == 'Watched':
+                        review_icon = '🟢'
+                        review_color = 'green'
+                    else:
+                        review_icon = '⚪'
+                        review_color = 'grey'
+                    with st.container(key=f'actress_card_{i}', width=570):
+                        with st.container(horizontal=True, horizontal_alignment='distribute'):
+                            with st.container(width='content'):
+                                st.markdown(f"""
+                                <div style="line-height: 1; margin-bottom: 10px;">
+                                    <div style="font-size: 1.1rem; font-weight: 600; margin-bottom: 10px;">
+                                        {name[:23] + "..." if len(name) > 23 else name}
+                                    </div>
+                                    <div style="font-size: 0.8rem; color: #d7dae0; margin-top: 0;">
+                                        {rows_to_display["Name (Native)"].iloc[i]}
+                                    </div>
+                                </div>
+                                """, unsafe_allow_html=True)
+                            with st.container(horizontal_alignment='right', horizontal=True, width='content'):
+                                st.badge(f"{rows_to_display['Review'].iloc[i]}",icon=review_icon, color=review_color)
+                                if rows_to_display['Favourite'].iloc[i] == 1:
+                                    st.badge(f"",icon='⭐', color='yellow',width='content')
+                        with st.container(horizontal=True,width='content'):
+                            st.markdown(f"""
+                                <div style="
+                                    width: 120px;
+                                    height: 120px;
+                                    border-radius: 50%;
+                                    overflow: hidden;
+                                    display: flex;
+                                    justify-content: center;
+                                    align-items: center;
+                                    background: white;
+                                    border: 2px solid #374151;    
+                                ">
+                                    <img src="{rows_to_display['Picture'].iloc[i]}" 
+                                        style="
+                                            width: 100%;
+                                            height: 100%;
+                                            object-fit: cover;
+                                        ">
+                                </div>
+                            """, unsafe_allow_html=True)
+                            with st.container(horizontal=False, width='content'):
+                                if rows_to_display['Birthdate'].iloc[i] == '?':
+                                    st.write('🎂 DoB : ?')
+                                else:
+                                    st.write(f'🎂 DoB : {datetime.strptime(rows_to_display["Birthdate"].iloc[i],"%d/%m/%Y").date().strftime("%b %d, %Y")}')
+                                st.write(f'👧 Age : {rows_to_display["Age"].iloc[i]}')
+                                st.write(f'🌍 Country : {rows_to_display["Nationality"].iloc[i]}')
+                        if st.button('🔍 View Details', key=f"button_{rows_to_display['Name (Alphabet)'].iloc[i]}", width='stretch'):
+                            st.session_state.viewing_index = index
+                            st.session_state.editing_index = None
+                            st.session_state.actress_index = index
+
+                            show_actress_details()
+                            st.rerun()
+                        st.markdown(f"""
+                            <style>
+                                .st-key-actress_card_{i}{{
+                                    background-color: #1D546D;
+                                    padding:10px 10px 1px 10px;
+                                    border-radius: 5px;
+                                }}
+                            </style>
+                        """, unsafe_allow_html=True)
+                    st.space('small')
+            
+        st.markdown('---')
+        if total_actress_pages <= 6:
+            with st.container(key='page_button_bottom', horizontal=True, horizontal_alignment='center'):
+                for i in range(1, total_actress_pages + 1):
+                    if st.button(
+                        str(i),
+                        key=f'page_bottom_{i}',
+                        disabled=(i == st.session_state.actress_page),
+                        on_click=set_page,
+                        args=(i,)
+                    ):
+                        st.session_state.scroll_to_here = True
+                        st.rerun()
+        else:
+            with st.container(key='page_button_bottom', horizontal=True, horizontal_alignment='center'):
+                if st.button('⬅️',key='previous_bottom', disabled=(st.session_state.actress_page == 1), on_click=set_page, args=(st.session_state.actress_page-1,)):
+                    st.session_state.scroll_to_here = True
+                    st.rerun()
+                
+                start_page = max(1, st.session_state.actress_page - 1)  
+                end_page = min(total_actress_pages, st.session_state.actress_page + 2)  
+                
+                pages_to_show = range(start_page, end_page + 1)
+                
+                if len(pages_to_show) < 4:
+                    if start_page == 1:
+                        pages_to_show = range(1, min(5, total_actress_pages + 1))
+                    else:
+                        pages_to_show = range(max(1, total_actress_pages - 3), total_actress_pages + 1)
+                
+                for i in pages_to_show:
+                    if st.button(
+                        str(i),
+                        key=f'page_bottom_{i}',
+                        disabled=(i == st.session_state.actress_page),
+                        on_click=set_page,
+                        args=(i,)
+                    ):
+                        st.session_state.scroll_to_here = True
+                        st.rerun()
+                
+                if st.button('➡️',key='next_bottom', disabled=(st.session_state.actress_page == total_actress_pages), on_click=set_page, args=(st.session_state.actress_page+1,)):
+                    st.session_state.scroll_to_here = True    
+                    st.rerun()
+            with st.container(horizontal=True):
+                if st.button('⏮️ First Page', key='first_top', disabled=(st.session_state.actress_page == 1), on_click=set_page, args=(1,)):
+                    st.session_state.scroll_to_here = True
+                    st.rerun()
+                if st.button('Last Page ⏭️', key='last_top', disabled=(st.session_state.actress_page == total_actress_pages), on_click=set_page, args=(total_actress_pages,)):
+                    st.session_state.scroll_to_here = True
+                    st.rerun()
+                
+    else:
+        st.info("No actress data available. Click 'Add New Actress' to get started!")
+        
+    st.markdown("""
+    <style>
+    /* ================= DESKTOP ================= */
+    @media (min-width: 768px) {
+        section[data-testid="stSidebar"] {
+            position: fixed !important;
+            top: 0 !important;
+            left: 0 !important;
+            height: 100% !important;
+            width: 400px !important;
+            transform: translateX(-100%);
+            transition: transform 0.3s ease-in-out;
+            z-index: 999999 !important;
+            box-shadow: 2px 0 20px rgba(0,0,0,0.2) !important;
+        }
+
+        section[data-testid="stSidebar"][aria-expanded="true"] {
+            transform: translateX(0) !important;
+        }
+
+        .main .block-container {
+            padding-left: 1rem !important;
+            padding-right: 1rem !important;
+            max-width: 100% !important;
+        }
+    }
+
+    /* ================= MOBILE ================= */
+    @media (max-width: 767px) {
+        section[data-testid="stSidebar"] {
+            position: fixed !important;
+            top: 0 !important;
+            left: 0 !important;
+            height: 100vh !important;
+            width: 100vw !important;
+            max-width: 100vw !important;
+            transform: translateX(-100%);
+            transition: transform 0.3s ease-in-out;
+            z-index: 999999 !important;
+        }
+
+        section[data-testid="stSidebar"][aria-expanded="true"] {
+            transform: translateX(0) !important;
+        }
+
+        .stSidebarCollapseButton button {
+            position: fixed !important;
+            top: 10px !important;
+            right: 10px !important;
+            z-index: 1000000 !important;
+            font-size: 24px !important;
+            padding: 14px !important;
+            background: rgba(0,0,0,0.1) !important;
+            border-radius: 50% !important;
+        }
+
+        .main .block-container {
+            padding: 1rem !important;
+        }
+    }
+
+    /* ================= OVERLAY ================= */
+    .sidebar-overlay {
+        display: none;
+        position: fixed;
+        inset: 0;
+        background: rgba(0,0,0,0.5);
+        z-index: 999998;
+        backdrop-filter: blur(2px);
+    }
+
+    /* Hide default arrow */
+    [data-testid="collapsedControl"] {
+        display: none !important;
+    }
+    </style>
+
+    <script>
+    document.addEventListener('DOMContentLoaded', function () {
+
+        const waitForSidebar = setInterval(() => {
+            const sidebar = document.querySelector('section[data-testid="stSidebar"]');
+            const closeBtn = sidebar?.querySelector('button[kind="header"]');
+
+            if (sidebar && closeBtn) {
+                clearInterval(waitForSidebar);
+
+                /* ===== AUTO CLOSE ON FIRST LOAD ===== */
+                if (sidebar.getAttribute('aria-expanded') === 'true') {
+                    closeBtn.click();
+                }
+
+                /* ===== CREATE OVERLAY ===== */
+                const overlay = document.createElement('div');
+                overlay.className = 'sidebar-overlay';
+                document.body.appendChild(overlay);
+
+                /* ===== OBSERVE SIDEBAR STATE ===== */
+                const observer = new MutationObserver(() => {
+                    const expanded = sidebar.getAttribute('aria-expanded') === 'true';
+                    overlay.style.display = expanded ? 'block' : 'none';
+                    document.body.style.overflow = expanded ? 'hidden' : 'auto';
+                });
+
+                observer.observe(sidebar, { attributes: true });
+
+                /* ===== CLICK OVERLAY TO CLOSE ===== */
+                overlay.addEventListener('click', () => closeBtn.click());
+
+                /* ===== ESC KEY TO CLOSE ===== */
+                document.addEventListener('keydown', (e) => {
+                    if (e.key === 'Escape' && overlay.style.display === 'block') {
+                        closeBtn.click();
+                    }
+                });
+            }
+        }, 100);
+    });
+    </script>
+    """, unsafe_allow_html=True)
+
+    # CSS untuk styling card yang estetik
+    st.markdown("""
+    <style>
+        /* Container untuk beberapa badge */
+        .badge-stack {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            display: flex;
+            flex-direction: column;
+            justify-content: flex-end;
+            gap: 6px;
+            z-index: 10;
+        }
+
+        /* Status badge (yang sudah ada) */
+        .status-badge {
+            padding: 4px 9px;
+            border-radius: 20px;
+            font-size: 10px;
+            font-weight: 600;
+            text-transform: uppercase;
+            color: white;
+            text-align: center;
+            box-shadow: 0 2px 6px rgba(0,0,0,0.15);
+        }
+
+        /* Review badge */
+        .review-badge {
+            padding: 4px 9px;
+            border-radius: 20px;
+            font-size: 10px;
+            font-weight: 600;
+            text-transform: uppercase;
+            text-align: center;
+            color: white;
+            box-shadow: 0 2px 6px rgba(0,0,0,0.15);
+        }
+
+        /* Warna review */
+        .review-watched { background-color: #2ecc71; }
+        .review-goat { background-color: #9b59b6; }
+        .review-not-watched { background-color: #e74c3c; }
+
+        /* Supaya badge nempel di card */
+        .cat-card {
+            position: relative;
+        }
+
+        .cat-card {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+            padding: 20px 15px;
+            margin: 10px;
+            border-radius: 15px;
+            border: 2px solid #e0e0e0;
+            background: linear-gradient(135deg, #F5E5E1 0%, #f8f9fa 100%);
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+            transition: all 0.3s ease;
+            min-height: 280px;
+            width: 100%;
+            max-width: 220px;
+            cursor: pointer;
+        }
+        .cat-card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 8px 20px rgba(0, 0, 0, 0.15);
+            border-color: #ff6b6b;
+        }
+        .cat-image-container {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            margin-bottom: 15px;
+            width: 130px;
+            height: 130px;
+            overflow: hidden;
+            border-radius: 10px;
+            background: linear-gradient(135deg, #F5E5E1 0%, #f8f9fa 100%);
+        }
+        .cat-image {
+            border-radius: 10px;
+            object-fit: cover;
+            max-width: 130px;
+            max-height: 130px;
+            border: 2px solid #ff6b6b;
+        }
+        .cat-name {
+            font-weight: 700;
+            font-size: 16px;
+            color: #2c3e50;
+            margin: 5px 0;
+            line-height: 1.3;
+        }
+        .cat-kanji {
+            font-size: 18px;
+            color: #e74c3c;
+            margin: 5px 0;
+            font-weight: 500;
+            line-height: 1.3;
+        }
+        .card-divider {
+            width: 50px;
+            height: 2px;
+            background: linear-gradient(90deg, #ff6b6b, #ffa726);
+            margin: 8px 0;
+            border-radius: 2px;
+        }
+        .card-wrapper {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 5px;
+            width: 100%;
+        }
+        .button-container {
+            display: flex;
+            gap: 5px;
+            margin-top: 10px;
+            width: 100%;
+        }
+        .button-container button {
+            flex: 1;
+        }
+    </style>
+    """, unsafe_allow_html=True)
+
+
+st.markdown("""
+<style>
+    ul[data-testid="stSelectboxVirtualDropdown"] li:nth-child(odd){
+        background-color:#202124 !important;
+    }
+
+    ul[data-testid="stSelectboxVirtualDropdown"] li:nth-child(even){
+        background-color:#2d2f31 !important;
+    }
+</style>
+""", unsafe_allow_html=True)
