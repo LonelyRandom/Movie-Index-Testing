@@ -27,8 +27,8 @@ def log_in_auth(conn):
     
     with mid:
         st.markdown("<h1 class='login-title' style='text-align: center; margin-bottom: 15px; font-weight:700'>Login</h1>", unsafe_allow_html=True)
-        username = st.text_input("Username")
-        password = st.text_input("Password", type="password")
+        username = st.text_input("Username", key='username_input')
+        password = st.text_input("Password", type="password", key='password_input')
 
         login_button = st.button("Login", width="stretch", type="primary")
         
